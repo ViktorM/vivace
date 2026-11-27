@@ -6888,7 +6888,7 @@ requires-dist = [
     { name = "accelerate", specifier = ">=1.16" },
     { name = "causal-conv1d", marker = "extra == 'qwen35'" },
     { name = "datasets", specifier = ">=5.0" },
-    { name = "fastokens", specifier = ">=0.3" },
+    { name = "fastokens", specifier = ">=0.3.5" },
     { name = "flash-attn", specifier = ">=2.8" },
     { name = "flash-linear-attention", marker = "extra == 'qwen35'" },
     { name = "ipython", marker = "extra == 'dev'" },

@@ -86,7 +86,6 @@ def main() -> int:
     max_model_len = args.max_model_len or (max(len(p) for p in prompts) // 3 + args.max_new_tokens + 64)
     llm = LLM(model=args.model, dtype="bfloat16",
               tensor_parallel_size=args.tp,
-              tokenizer_mode="fastokens",
               gpu_memory_utilization=args.gpu_memory_util,
               enforce_eager=True, max_model_len=max_model_len)
 

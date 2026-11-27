@@ -21,7 +21,7 @@ dependencies = [
     "tqdm>=4.67",
     "matplotlib>=3.10",
     "math-verify>=0.5",        # LaTeX-aware math answer verifier; backs MATHEnv / MATH500Env / AIME*Env rewards
-    "fastokens>=0.3",          # Rust BPE tokenizer; enabled via VLLM_USE_FASTOKENS=1
+    "fastokens>=0.3.5",        # Rust BPE tokenizer; enabled via VLLM_USE_FASTOKENS=1 (vllm 0.34 needs >=0.3.5)
 ]
 
 [project.optional-dependencies]
