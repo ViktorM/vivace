@@ -22,6 +22,7 @@ from typing import Callable
 
 from vivace.envs.base import Env, Example
 from vivace.envs.math_prompt import make_prompt
+from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.rewards import (
     DEFAULT_REWARD_CONFIG,
     RewardConfig,
@@ -116,7 +117,8 @@ class MATHEnv(Env):
         from datasets import load_dataset
         rows: list[Example] = []
         for subj in _HENDRYCKS_SUBJECTS:
-            ds = load_dataset("EleutherAI/hendrycks_math", subj, split="train")
+            ds = load_dataset("EleutherAI/hendrycks_math", subj, split="train",
+                              revision=DATASET_REVISIONS["EleutherAI/hendrycks_math"])
             for r in ds:
                 ans = _extract_boxed(r["solution"])
                 if ans is None:

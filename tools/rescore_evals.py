@@ -14,6 +14,7 @@ from datasets import load_dataset
 
 from vivace.envs.base import Example
 from vivace.envs.gsm8k import GSM8KEnv
+from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.rewards import _math_correct
 
 GSM8K = GSM8KEnv()   # gsm8k goes through the env's is_correct so the tool and the in-run eval agree
@@ -27,9 +28,9 @@ def ext(t):
 
 pattern = sys.argv[1] if len(sys.argv) > 1 else "runs/v1_1.5b/*/"
 
-gsm = load_dataset("openai/gsm8k", "main")["test"]
+gsm = load_dataset("openai/gsm8k", "main", revision=DATASET_REVISIONS["openai/gsm8k"])["test"]
 gsm_gt = {r["question"]: r["answer"].split("####")[-1].strip().replace(",", "") for r in gsm}
-m500 = load_dataset("HuggingFaceH4/MATH-500")["test"]
+m500 = load_dataset("HuggingFaceH4/MATH-500", revision=DATASET_REVISIONS["HuggingFaceH4/MATH-500"])["test"]
 m500_gt = {r["problem"]: str(r["answer"]) for r in m500}
 
 runs = sorted(glob.glob(pattern))

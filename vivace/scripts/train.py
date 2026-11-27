@@ -262,6 +262,11 @@ def main(argv: list[str] | None = None) -> None:
     _maybe_enable_vllm_callable_rpc(cfg_dict)
 
     cfg = build_trainer_config(cfg_dict)
+    # Rank 0 only (torchrun sets RANK per process); written before the model loads so a
+    # run that dies in init still leaves a record of what it was.
+    if os.environ.get("RANK", "0") == "0":
+        from vivace.utils.manifest import write_run_manifest
+        write_run_manifest(cfg, cfg.run_dir)
     trainer = Trainer(cfg)
     trainer.train()
 

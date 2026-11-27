@@ -13,6 +13,7 @@ from typing import Callable
 
 from vivace.envs.base import Env, Example
 from vivace.envs.math import _extract_boxed
+from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.rewards import (
     DEFAULT_REWARD_CONFIG,
     RewardConfig,
@@ -78,7 +79,7 @@ class GSM8KEnv(Env):
             return
         from datasets import load_dataset
 
-        ds = load_dataset("openai/gsm8k", "main")
+        ds = load_dataset("openai/gsm8k", "main", revision=DATASET_REVISIONS["openai/gsm8k"])
         self._splits["train"] = [parse_gsm8k_row(ex) for ex in ds["train"]]
         eval_examples = [parse_gsm8k_row(ex) for ex in ds["test"]]
         if self.n_eval is not None:

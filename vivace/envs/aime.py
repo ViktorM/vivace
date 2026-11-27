@@ -18,6 +18,7 @@ from typing import Callable
 
 from vivace.envs.base import Env, Example
 from vivace.envs.math_prompt import make_prompt
+from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.rewards import (
     _math_correct,
     extract_answer,
@@ -87,7 +88,8 @@ class AIME2024Env(_AIMEBase):
 
     def _load_rows(self) -> list[Example]:
         from datasets import load_dataset
-        ds = load_dataset("Maxwell-Jia/AIME_2024", split="train")
+        ds = load_dataset("Maxwell-Jia/AIME_2024", split="train",
+                          revision=DATASET_REVISIONS["Maxwell-Jia/AIME_2024"])
         return [
             Example(
                 problem=r["Problem"],
@@ -107,7 +109,8 @@ class AIME2025Env(_AIMEBase):
         from datasets import load_dataset
         rows: list[Example] = []
         for cfg in ("AIME2025-I", "AIME2025-II"):
-            ds = load_dataset("opencompass/AIME2025", cfg, split="test")
+            ds = load_dataset("opencompass/AIME2025", cfg, split="test",
+                              revision=DATASET_REVISIONS["opencompass/AIME2025"])
             for r in ds:
                 rows.append(Example(
                     problem=r["question"],
@@ -124,7 +127,8 @@ class AIME2026Env(_AIMEBase):
 
     def _load_rows(self) -> list[Example]:
         from datasets import load_dataset
-        ds = load_dataset("MathArena/aime_2026", split="train")
+        ds = load_dataset("MathArena/aime_2026", split="train",
+                          revision=DATASET_REVISIONS["MathArena/aime_2026"])
         return [
             Example(
                 problem=r["problem"],
