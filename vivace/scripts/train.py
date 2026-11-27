@@ -86,9 +86,35 @@ def build_trainer_config(cfg_dict: dict) -> TrainerConfig:
     if "lora_target_modules" in cfg_dict:
         cfg_dict["lora_target_modules"] = tuple(cfg_dict["lora_target_modules"])
     rl_dict = cfg_dict.pop("rl", None) or {}
+    _coerce_numeric_fields(rl_dict, prefix="rl.")
+    _coerce_numeric_fields(cfg_dict, prefix="")
     cfg_dict["rl"] = RLConfig(**rl_dict)
     validate_rl_config(cfg_dict["rl"])   # fail on bad loss/adv/group_size here, before model load + vLLM boot
     return TrainerConfig(**cfg_dict)
+
+
+def _coerce_numeric_fields(d: dict, prefix: str) -> None:
+    """Give float / int config fields their declared type, in place.
+
+    PyYAML (YAML 1.1) reads `3e-5` and `1e-15` as strings — a float needs a dot —
+    so `lr: 3e-5` in a yaml or `--set rl.lr=3e-5` reached AdamW as a str and failed
+    after model load and vLLM boot. Unparseable values raise here, naming the field.
+    """
+    for key, value in d.items():
+        base = _FIELD_TYPES.get(prefix + key, "").split("|")[0].strip()
+        if base not in ("float", "int") or value is None or isinstance(value, bool):
+            continue
+        try:
+            if base == "float":
+                d[key] = float(value)
+            elif isinstance(value, float):
+                if not value.is_integer():
+                    raise ValueError("not an integer")
+                d[key] = int(value)
+            else:
+                d[key] = int(value)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"config field {prefix + key!r} expects {base}, got {value!r}") from e
 
 
 def _maybe_enable_vllm_callable_rpc(cfg_dict: dict) -> None:

@@ -307,6 +307,10 @@ def warm_verify_pool() -> None:
     global _VERIFY_POOL
     if _VERIFY_POOL is None:
         _VERIFY_POOL = _make_pool()
+        # ProcessPoolExecutor starts no process until the first submit (with the fork
+        # context it then launches all of them). Without this the fork happened at the
+        # first LaTeX pair, i.e. after CUDA init and the vLLM / NCCL / wandb threads.
+        _VERIFY_POOL.submit(_warm_worker).result()
 
 
 def math_correct_batch(gts: list[str], preds: list[str]) -> list[bool]:

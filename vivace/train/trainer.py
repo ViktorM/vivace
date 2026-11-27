@@ -63,6 +63,15 @@ DTYPE_MAP = {
 }
 
 
+# vLLM's names for the dtypes rollouts can run in. Trainer and vLLM must agree:
+# nccl / ipc sync copies raw tensors and asserts on dtype.
+VLLM_DTYPE = {
+    "bfloat16": "bfloat16", "bf16": "bfloat16",
+    "float16": "float16", "fp16": "float16",
+    "float32": "float32", "fp32": "float32",
+}
+
+
 @dataclass
 class TrainerConfig:
     """Trainer orchestration config. RL-math hyperparameters live in the nested
@@ -394,6 +403,11 @@ class Trainer:
             self.trainer_devices = [torch.device("cpu")]
             self.rollout_devices = [torch.device("cpu")]
             self.device = self.trainer_devices[0]
+        if self.device.type == "cuda":
+            # Bare torch.cuda.synchronize() (Timer, the pre-IPC-copy sync) and the memory
+            # stats act on the *current* device, which stays cuda:0 in a single-process
+            # run unless set — wrong for trainer_gpus=[1].
+            torch.cuda.set_device(self.device)
 
         # Per-rank seed = cfg.seed + 1000*rank, not +rank: with +rank consecutive
         # seeds collide across runs (run(41).rank1 == run(42).rank0). 1000x spacing
@@ -449,6 +463,14 @@ class Trainer:
             self.ref_model = None
         else:
             # Full FT: need a separate frozen copy (~2x model VRAM).
+            if model_dtype in (torch.bfloat16, torch.float16):
+                import warnings
+                warnings.warn(
+                    f"full fine-tuning with {cfg.dtype} weights at lr={cfg.rl.lr:g}: an optimizer "
+                    "step smaller than half a ULP of a weight rounds to no change, which at "
+                    "lr ~1e-6 is almost every weight (about 2% of Qwen2.5-0.5B's bf16 weights "
+                    "move under a full 1e-6 step). Use LoRA (adapters are fp32) or dtype: float32."
+                )
             self.ref_model = deepcopy(self.model).to(self.device)
             self.ref_model.eval()
             for p in self.ref_model.parameters():
@@ -476,6 +498,11 @@ class Trainer:
         # silently wrong. Module-level check so it covers full FT too.
         live_dropout = sorted({m.p for m in self.model.modules()
                                if isinstance(m, nn.Dropout) and m.p > 0})
+        # Qwen2 / Llama-style attention applies config.attention_dropout functionally:
+        # there is no nn.Dropout module for the scan above to find.
+        attn_p = getattr(getattr(self.model, "config", None), "attention_dropout", 0.0) or 0.0
+        if attn_p > 0:
+            live_dropout.append(attn_p)
         if live_dropout:
             raise ValueError(
                 f"model has active dropout (p={live_dropout}). old_logp reuse needs a "
@@ -512,10 +539,16 @@ class Trainer:
             # vLLM runs pure base generation — and enable_lora=True would re-parent its
             # linear weights under `.base_layer.weight`, breaking name matching in the sync loop.
             vllm_enable_lora = cfg.use_lora and cfg.weight_sync_method == "disk"
+            if cfg.dtype not in VLLM_DTYPE:
+                raise ValueError(
+                    f"dtype {cfg.dtype!r} has no vLLM rollout equivalent; use one of "
+                    f"{sorted(set(VLLM_DTYPE.values()))}, or use_vllm: false"
+                )
             self.rollout_worker = VLLMRolloutWorker(
                 model_name=cfg.model_name,
                 gpu_ids=[cfg.rollout_gpus[local_rank]],
                 gpu_memory_utilization=cfg.gpu_memory_utilization,
+                dtype=VLLM_DTYPE[cfg.dtype],   # was never forwarded: a non-bf16 trainer met a bf16 engine at the first sync
                 enable_lora=vllm_enable_lora,
                 colocated=(cfg.mode == "colocated"),
                 enforce_eager=cfg.enforce_eager,

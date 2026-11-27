@@ -40,3 +40,26 @@ def test_peek_mode_honours_mode_flag_and_set(monkeypatch):
 def test_build_trainer_config_validates_rl_before_any_model_load():
     with pytest.raises(ValueError):
         _cfg("rl.group_size=1")
+
+
+def test_numeric_fields_get_their_declared_type():
+    # PyYAML reads 3e-5 / 1e-15 (no dot) as strings; they used to reach AdamW as str.
+    c = _cfg("rl.lr=3e-5", "rl.adam_eps=1e-15", "rl.kl_coef=5e-3", "rl.batch_size=2.0", "num_steps=20")
+    assert (c.rl.lr, c.rl.adam_eps, c.rl.kl_coef) == (3e-5, 1e-15, 5e-3)
+    assert all(isinstance(v, float) for v in (c.rl.lr, c.rl.adam_eps, c.rl.kl_coef))
+    assert c.rl.batch_size == 2 and isinstance(c.rl.batch_size, int) and c.num_steps == 20
+
+
+def test_numeric_strings_in_yaml_are_coerced_and_optional_ints_stay_none():
+    d = load_config(COLO)
+    d["rl"]["lr"] = "3e-5"                 # what `lr: 3e-5` in a yaml parses to
+    d["vllm_max_model_len"] = None
+    c = build_trainer_config(d)
+    assert c.rl.lr == 3e-5 and isinstance(c.rl.lr, float) and c.vllm_max_model_len is None
+
+
+def test_unparseable_or_fractional_numeric_fields_fail_before_any_model_load():
+    with pytest.raises(ValueError, match="rl.lr"):
+        _cfg("rl.lr=fast")
+    with pytest.raises(ValueError, match="rl.batch_size"):
+        _cfg("rl.batch_size=2.5")

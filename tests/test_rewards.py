@@ -202,3 +202,12 @@ def test_gsm8k_is_correct_boxed_first():
     assert env.is_correct("<answer>\nSo \\boxed{\\frac{84}{2}}.\n</answer>", ex)                       # nested braces
     assert not env.is_correct("<answer>\n\\boxed{42} then \\boxed{\\frac{82}{2}}.\n</answer>", ex)     # nested last box wins
     assert env.is_correct("<answer>\n\\boxed{42}\n</answer>", Example(problem="p", answer=42.0, metadata={}))  # float GT (old dumps)
+
+
+def test_warm_verify_pool_starts_its_workers():
+    # The point of warming is to fork before CUDA / vLLM / NCCL threads exist; an
+    # executor that has only been constructed has forked nothing yet.
+    import vivace.rewards as rewards
+    rewards.warm_verify_pool()
+    assert len(rewards._VERIFY_POOL._processes) >= 1
+    assert all(p.is_alive() for p in rewards._VERIFY_POOL._processes.values())

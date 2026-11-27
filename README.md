@@ -211,7 +211,7 @@ All paths relative to `vivace/configs/`.
 |---|---|
 | 1 GPU, debugging | `gsm8k/dapo_0.5b_colo.yaml` (colocated, IPC, 0.5B) |
 | 2 GPUs, faster | `gsm8k/dapo_2x4090.yaml` (disaggregated, NCCL, 1.5B) |
-| 2 GPUs, full FT | `gsm8k/grpo_0.5b_full.yaml` (disaggregated, NCCL, 0.5B no-LoRA) |
+| 2 GPUs, full FT | `gsm8k/grpo_0.5b_full.yaml` (disaggregated, NCCL, 0.5B no-LoRA) — exercises the full-weight sync path, but does not train yet: bf16 weights at lr 1e-6 round almost every update away (needs fp32 master weights) |
 | MATH instead of GSM8K | `math/cispo_2x4090.yaml` (disaggregated, NCCL, 1.5B) |
 
 ## Adding a new loss variant
