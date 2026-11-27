@@ -984,7 +984,7 @@ class Trainer:
             with record_function("vllm_generate"):
                 vllm_outputs_all, _ = self.rollout_worker.generate(
                     prompt_token_ids=prompt_ids_for_vllm,
-                    temperature=rl.temperature, top_p=rl.top_p,
+                    temperature=rl.temperature, top_p=rl.top_p, top_k=rl.top_k,
                     max_tokens=rl.max_new_tokens, n=G,
                 )
 
@@ -1065,7 +1065,7 @@ class Trainer:
                         self._inner_model, self.tokenizer, prompts,
                         max_new_tokens=rl.max_new_tokens,
                         temperature=rl.temperature, top_p=rl.top_p,
-                        device=str(self.device),
+                        device=str(self.device), top_k=rl.top_k,
                     )
                 torch.cuda.empty_cache()
 

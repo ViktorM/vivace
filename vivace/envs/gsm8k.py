@@ -8,6 +8,7 @@ the format rewards in `vivace/rewards.py` score.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Callable
 
 from vivace.envs.base import Env, Example
@@ -45,7 +46,9 @@ def parse_gsm8k_row(row: dict) -> Example:
     return Example(
         problem=row["question"],
         answer=answer,
-        metadata={"reasoning": reasoning, "id": str(hash(row["question"]))},
+        # sha1, not hash(): str hashes are salted per process, so ids would differ across ranks and runs.
+        metadata={"reasoning": reasoning,
+                  "id": hashlib.sha1(row["question"].encode()).hexdigest()[:12]},
     )
 
 

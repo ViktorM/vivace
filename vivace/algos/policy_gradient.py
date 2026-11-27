@@ -277,7 +277,7 @@ def compute_token_logprobs(
         # Fallback: stop-token heuristic. Correct when EOS genuinely terminates the
         # sequence; off-by-one (includes first right-pad) for max_tokens-truncated
         # sequences where pad_id == eos_id. Prefer passing response_lengths.
-        stop_id = stop_token_id if stop_token_id else pad_token_id
+        stop_id = stop_token_id if stop_token_id is not None else pad_token_id
         is_eos = targets == stop_id  # (B, S-1)
         is_eos[:, :start] = False
         no_prior_eos = (is_eos[:, start:].cumsum(dim=-1) - is_eos[:, start:].long()) == 0
