@@ -1,6 +1,6 @@
 # vivace container image for modern cloud GPU pods (Runpod, Modal, etc.)
 #
-# Stack: torch 2.13.0+cu130 + vllm 0.28.0 + flash-attn 2.8.3 (from uv.lock). Requires NVIDIA driver >= 580.
+# Stack: torch 2.14.0+cu130 + vllm 0.34.0 + flash-attn 2.8.3.post2 (from uv.lock). Requires NVIDIA driver >= 580.
 # Targets recent H100 / H200 / B200 hosts. Older pods on driver 545-575
 # will fail with "CUDA driver version is insufficient" — that is intentional;
 # vivace v0.4.3+ only supports drivers shipping CUDA 13 runtime.
@@ -52,7 +52,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # nvidia-cudnn-cu13 when cuda-toolkit is in the dependency tree, even when
 # it's locked as a direct dep — leaves torch unable to dlopen libcudnn.so.9
 # at runtime. This RUN guarantees it's there.
-RUN uv pip install --python /opt/vivace/.venv/bin/python nvidia-cudnn-cu13==9.20.0.48   # torch 2.13.0 pins this cuDNN
+RUN uv pip install --python /opt/vivace/.venv/bin/python nvidia-cudnn-cu13==9.24.0.43   # torch 2.14.0 pins this cuDNN
 
 # Repo source (excludes via .dockerignore: runs/, .venv, wandb, etc.)
 COPY . .

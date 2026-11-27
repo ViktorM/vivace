@@ -8,20 +8,20 @@ authors = [{ name = "Viktor Makoviichuk" }]
 license = { text = "MIT" }
 
 dependencies = [
-    "torch>=2.13",             # vllm 0.28 pins torch 2.13.0; cu130 wheels via [tool.uv.sources]
-    "transformers>=5.16",      # release stack 5.16.1 (vllm 0.28 requires >=5.5.3)
-    "datasets>=4.0",
-    "accelerate>=1.13",
-    "peft>=0.20",              # LoRA; 0.20 tracks transformers 5.16's weight-conversion API
-    "vllm>=0.28",              # rollout inference; the PyPI wheel is a CUDA 13 build (links libcudart.so.13)
+    "torch>=2.14",             # vllm 0.34 pins torch==2.14.0 (2.15 needs a newer vllm); cu130 wheels via [tool.uv.sources]
+    "transformers>=5.22",      # release stack 5.22.2 (vllm 0.34 requires >=5.16.1,<5.23)
+    "datasets>=5.0",
+    "accelerate>=1.16",
+    "peft>=0.22",              # LoRA
+    "vllm>=0.34",              # rollout inference; the PyPI wheel is a CUDA 13 build (links libcudart.so.13)
     "flash-attn>=2.8",         # trainer attn_implementation="flash_attention_2"; varlen kernels skip the O(S²) score tensor
-    "wandb>=0.25",
+    "wandb>=0.31",
     "pyyaml>=6.0",
     "numpy>=2.2",
     "tqdm>=4.67",
     "matplotlib>=3.10",
     "math-verify>=0.5",        # LaTeX-aware math answer verifier; backs MATHEnv / MATH500Env / AIME*Env rewards
-    "fastokens>=0.2",          # Rust BPE tokenizer; enabled via VLLM_USE_FASTOKENS=1
+    "fastokens>=0.3",          # Rust BPE tokenizer; enabled via VLLM_USE_FASTOKENS=1
 ]
 
 [project.optional-dependencies]
@@ -52,9 +52,9 @@ target-version = "py312"
 select = ["E", "F", "I", "W", "UP"]
 
 # Pin torch (and torchvision/torchaudio) to PyTorch's cu130 wheel channel.
-# Default pypi serves cu12.8 wheels even for torch 2.11; without this index
-# torch.version.cuda is "12.8", flash-attn's build refuses to compile against
-# a cu13 base image, and the docker build fails.
+# The explicit index keeps the CUDA minor fixed (13.0, matching the
+# nvidia/cuda:13.0.1 base image flash-attn compiles against) instead of whatever
+# CUDA the default PyPI torch wheel was built for in a given release.
 [[tool.uv.index]]
 name = "pytorch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
@@ -70,4 +70,4 @@ torchaudio = { index = "pytorch-cu130" }
 [tool.uv.extra-build-dependencies]
 # Pin to the locked torch: an unpinned build env resolves latest torch and
 # compiles flash-attn against a mismatched C++ ABI (undefined c10 symbols).
-flash-attn = ["torch==2.13.0"]
+flash-attn = ["torch==2.14.0"]

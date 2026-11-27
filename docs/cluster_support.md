@@ -134,7 +134,7 @@ We skipped a 1× disagg baseline because real vivace runs are at least 2-GPU
 
 1. `docker/Dockerfile` — `nvidia/cuda:13.0.1-devel-ubuntu24.04` for all GPU
    types (cu13 covers B200 sm_100; one base keeps H100/H200/B200 identical);
-   `uv sync --frozen` from `uv.lock` (torch 2.13.0+cu130 + vLLM 0.28.0). **Stay on
+   `uv sync --frozen` from `uv.lock` (torch 2.14.0+cu130 + vLLM 0.34.0). **Stay on
    `devel`**: vLLM/flashinfer JIT-compile sm_100 kernels via nvcc at first
    model load, which `runtime` lacks — H100 works there, B200 crashes.
    `HF_HOME=/workspace/hf_cache`, `WANDB_DIR=/workspace/wandb` are baked in;
