@@ -8,13 +8,14 @@ authors = [{ name = "Viktor Makoviichuk" }]
 license = { text = "MIT" }
 
 dependencies = [
-    "torch>=2.14",             # vllm 0.34 pins torch==2.14.0 (2.15 needs a newer vllm); cu130 wheels via [tool.uv.sources]
-    "transformers>=5.22",      # release stack 5.22.2 (vllm 0.34 requires >=5.16.1,<5.23)
+    "torch==2.13.0",           # newest torch that flash-attn builds against as published: 2.14+ headers need C++20,
+                               # flash-attn 2.8.x compiles with -std=c++17. cu130 wheels via [tool.uv.sources]
+    "transformers>=5.16.1,<5.20",  # the range vllm 0.32 accepts
     "datasets>=5.0",
     "accelerate>=1.16",
     "peft>=0.22",              # LoRA
-    "vllm>=0.34",              # rollout inference; the PyPI wheel is a CUDA 13 build (links libcudart.so.13)
-    "flash-attn>=2.8",         # trainer attn_implementation="flash_attention_2"; varlen kernels skip the O(S²) score tensor
+    "vllm==0.32.0",            # newest vllm that pins torch==2.13.0 (0.33 and 0.34 pin 2.14.0); CUDA 13 wheel
+    "flash-attn==2.8.3",       # trainer attn_implementation="flash_attention_2"; varlen kernels skip the O(S²) score tensor
     "wandb>=0.31",
     "pyyaml>=6.0",
     "numpy>=2.2",
@@ -70,4 +71,4 @@ torchaudio = { index = "pytorch-cu130" }
 [tool.uv.extra-build-dependencies]
 # Pin to the locked torch: an unpinned build env resolves latest torch and
 # compiles flash-attn against a mismatched C++ ABI (undefined c10 symbols).
-flash-attn = ["torch==2.14.0"]
+flash-attn = ["torch==2.13.0"]

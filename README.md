@@ -43,11 +43,14 @@ uv pip install -e ".[dev]"
 uv pip install -e ".[qwen35]"
 ```
 
-vLLM 0.34 pins `torch==2.14.0` (torch 2.15 needs a newer vLLM); pyproject routes
-torch to the cu130 wheel index (the PyPI vLLM wheel is itself a CUDA 13 build).
-For the exact locked set (vllm 0.34.0, torch 2.14.0+cu130, transformers 5.22.2,
-peft 0.22.0) use `uv sync --frozen --extra dev`; flash-attn builds from source
-and needs a CUDA 13 `nvcc`.
+The stack is pinned to `torch==2.13.0` and `vllm==0.32.0`. torch 2.13.0 is the
+newest torch that flash-attn 2.8.3 compiles against as published (torch 2.14
+headers need C++20), and vLLM 0.32.0 is the newest vLLM built for it (0.33 and
+0.34 pin torch 2.14.0). pyproject routes torch to the cu130 wheel index (the PyPI
+vLLM wheel is itself a CUDA 13 build). For the exact locked set (vllm 0.32.0,
+torch 2.13.0+cu130, transformers 5.19.0, peft 0.22.0, flash-attn 2.8.3) use
+`uv sync --frozen --extra dev`; flash-attn builds from source and needs a
+CUDA 13 `nvcc`.
 
 ### Upgrading an existing venv
 
@@ -57,7 +60,7 @@ uv pip install -e ".[dev]" --upgrade
 
 Or upgrade load-bearing packages explicitly:
 ```bash
-uv pip install --upgrade "vllm>=0.34" "transformers>=5.22,<5.23" "torch==2.14.0" "peft>=0.22"
+uv pip install --upgrade "vllm==0.32.0" "transformers>=5.16.1,<5.20" "torch==2.13.0" "peft>=0.22"
 ```
 
 ## Quickstart
