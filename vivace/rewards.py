@@ -18,6 +18,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Optional
 
 
@@ -247,10 +248,8 @@ def _math_correct(gt: str, pred: str, tol: float = 1e-6) -> bool:
         return False
     gt_s, pred_s = gt.strip(), pred.strip()
     if _PURE_NUM_RE.match(gt_s) and _PURE_NUM_RE.match(pred_s):
-        try:
-            return abs(float(gt_s) - float(pred_s)) < tol
-        except ValueError:
-            pass
+        # Decimal, not float: integers past 2**53 must not round onto each other.
+        return abs(Decimal(gt_s) - Decimal(pred_s)) < Decimal(str(tol))
     try:
         from math_verify import parse, verify
 
@@ -307,6 +306,10 @@ def warm_verify_pool() -> None:
     global _VERIFY_POOL
     if _VERIFY_POOL is None:
         _VERIFY_POOL = _make_pool()
+        # ProcessPoolExecutor starts no process until the first submit (with the fork
+        # context it then launches all of them). Without this the fork happened at the
+        # first LaTeX pair, i.e. after CUDA init and the vLLM / NCCL / wandb threads.
+        _VERIFY_POOL.submit(_warm_worker).result()
 
 
 def math_correct_batch(gts: list[str], preds: list[str]) -> list[bool]:

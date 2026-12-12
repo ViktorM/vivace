@@ -1,6 +1,6 @@
 # vivace container image for modern cloud GPU pods (Runpod, Modal, etc.)
 #
-# Stack: torch 2.13.0+cu130 + vllm 0.28.0 + flash-attn 2.8.3 (from uv.lock). Requires NVIDIA driver >= 580.
+# Stack: torch 2.13.0+cu130 + vllm 0.32.0 + flash-attn 2.8.3 (from uv.lock). Requires NVIDIA driver >= 580.
 # Targets recent H100 / H200 / B200 hosts. Older pods on driver 545-575
 # will fail with "CUDA driver version is insufficient" — that is intentional;
 # vivace v0.4.3+ only supports drivers shipping CUDA 13 runtime.

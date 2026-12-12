@@ -8,10 +8,11 @@ same prompts and DDP gradient averaging collapses to single-GPU dynamics at
 
 Scope:
   - Asserts data-sharding divergence (np.random with seed+rank → different draws).
-  - Does NOT exercise vLLM here — vLLM trajectory divergence is a property of
-    each EngineCore subprocess having its own RNG state by default. To
-    re-verify end-to-end, run the trainer for `--num-steps 1` on the DDP
-    config and inspect the rollout response hashes.
+  - Does NOT exercise vLLM here. Every EngineCore is built with vLLM's default
+    `seed=0`, so the sampler streams are identical across ranks; trajectories
+    differ because the prompts do. To re-verify end-to-end, run the trainer
+    for `--num-steps 1` on the DDP config and inspect the rollout response
+    hashes.
 
 Usage:
     torchrun --nproc_per_node=2 -m tests.test_rank_divergence

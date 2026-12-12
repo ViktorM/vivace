@@ -43,10 +43,14 @@ uv pip install -e ".[dev]"
 uv pip install -e ".[qwen35]"
 ```
 
-vLLM ≥0.28 pins `torch==2.13.0`; pyproject routes torch to the cu130 wheel index
-(the PyPI vLLM wheel is itself a CUDA 13 build). For the exact locked set
-(vllm 0.28.0, torch 2.13.0+cu130) use `uv sync --frozen --extra dev`; flash-attn
-builds from source and needs a CUDA 13 `nvcc`.
+The stack is pinned to `torch==2.13.0` and `vllm==0.32.0`. torch 2.13.0 is the
+newest torch that flash-attn 2.8.3 compiles against as published (torch 2.14
+headers need C++20), and vLLM 0.32.0 is the newest vLLM built for it (0.33 and
+0.34 pin torch 2.14.0). pyproject routes torch to the cu130 wheel index (the PyPI
+vLLM wheel is itself a CUDA 13 build). For the exact locked set (vllm 0.32.0,
+torch 2.13.0+cu130, transformers 5.19.0, peft 0.22.0, flash-attn 2.8.3) use
+`uv sync --frozen --extra dev`; flash-attn builds from source and needs a
+CUDA 13 `nvcc`.
 
 ### Upgrading an existing venv
 
@@ -56,7 +60,7 @@ uv pip install -e ".[dev]" --upgrade
 
 Or upgrade load-bearing packages explicitly:
 ```bash
-uv pip install --upgrade "vllm>=0.28" "transformers>=4.58" "torch>=2.13" "peft>=0.19"
+uv pip install --upgrade "vllm==0.32.0" "transformers>=5.16.1,<5.20" "torch==2.13.0" "peft>=0.22"
 ```
 
 ## Quickstart
@@ -145,9 +149,10 @@ vivace/                    # installable package
 ├── envs/                  # Benchmark wrappers behind a common Env interface
 │   ├── base.py            # Env ABC + Example
 │   ├── gsm8k.py           # GSM8K
-│   ├── math.py            # MATH (Hendrycks) — train env
+│   ├── math.py            # MATH (Hendrycks) and DeepMath-103K — train env
 │   ├── math500.py         # MATH-500 — held-out 500-problem eval
 │   ├── aime.py            # AIME 2024 / 2025 / 2026
+│   ├── matharena.py       # HMMT, BRUMO, SMT, CMIMC 2025-26 and SmallMath — eval
 │   ├── math_prompt.py     # shared math prompt + answer-extraction utilities
 │   └── __init__.py        # ENV_REGISTRY + make_env + register_env
 ├── rewards.py             # Rule-based reward functions
@@ -210,7 +215,7 @@ All paths relative to `vivace/configs/`.
 |---|---|
 | 1 GPU, debugging | `gsm8k/dapo_0.5b_colo.yaml` (colocated, IPC, 0.5B) |
 | 2 GPUs, faster | `gsm8k/dapo_2x4090.yaml` (disaggregated, NCCL, 1.5B) |
-| 2 GPUs, full FT | `gsm8k/grpo_0.5b_full.yaml` (disaggregated, NCCL, 0.5B no-LoRA) |
+| 2 GPUs, full FT | `gsm8k/grpo_0.5b_full.yaml` (disaggregated, NCCL, 0.5B no-LoRA) — exercises the full-weight sync path, but does not train yet: bf16 weights at lr 1e-6 round almost every update away (needs fp32 master weights) |
 | MATH instead of GSM8K | `math/cispo_2x4090.yaml` (disaggregated, NCCL, 1.5B) |
 
 ## Adding a new loss variant

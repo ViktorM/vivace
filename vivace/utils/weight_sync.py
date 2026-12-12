@@ -104,7 +104,9 @@ def fill_merged_buffers(model: nn.Module, merged: dict[str, torch.Tensor]) -> No
     """
     for name, mod in lora_layers(model):
         w = mod.base_layer.weight
-        acc = w.float()
+        # copy=True: for an fp32 base `w.float()` returns w itself and add_() below
+        # would write the LoRA delta into the frozen weights on every sync.
+        acc = w.to(torch.float32, copy=True)
         for adapter in mod.active_adapters:
             if adapter not in mod.lora_A:
                 continue

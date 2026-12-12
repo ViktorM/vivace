@@ -12,6 +12,15 @@ from vivace.envs.base import Env, Example
 from vivace.envs.gsm8k import GSM8KEnv
 from vivace.envs.math import MATHEnv
 from vivace.envs.math500 import MATH500Env
+from vivace.envs.matharena import (
+    BRUMO2025Env,
+    CMIMC2025Env,
+    HMMTFeb2025Env,
+    HMMTFeb2026Env,
+    HMMTNov2025Env,
+    SmallMathEnv,
+    SMT2025Env,
+)
 
 ENV_REGISTRY: dict[str, type[Env]] = {
     "gsm8k":   GSM8KEnv,
@@ -20,6 +29,13 @@ ENV_REGISTRY: dict[str, type[Env]] = {
     "aime24":  AIME2024Env,
     "aime25":  AIME2025Env,
     "aime26":  AIME2026Env,
+    "hmmt_feb25": HMMTFeb2025Env,
+    "hmmt_nov25": HMMTNov2025Env,
+    "hmmt_feb26": HMMTFeb2026Env,
+    "brumo25":    BRUMO2025Env,
+    "smt25":      SMT2025Env,
+    "cmimc25":    CMIMC2025Env,
+    "smallmath":  SmallMathEnv,
 }
 
 

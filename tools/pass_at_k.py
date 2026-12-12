@@ -24,19 +24,7 @@ os.environ.setdefault("VLLM_LOGGING_LEVEL", "WARNING")
 os.environ.setdefault("VLLM_USE_FASTOKENS", "1")  # Rust BPE backend (vLLM 0.22+ flag)
 
 
-ENV_CLASSES = {
-    "gsm8k":   ("vivace.envs.gsm8k",   "GSM8KEnv"),
-    "math500": ("vivace.envs.math500", "MATH500Env"),
-    "aime24":  ("vivace.envs.aime",    "AIME2024Env"),
-    "aime25":  ("vivace.envs.aime",    "AIME2025Env"),
-    "aime26":  ("vivace.envs.aime",    "AIME2026Env"),
-}
-
-
-def load_env(name: str):
-    import importlib
-    mod, cls = ENV_CLASSES[name]
-    return getattr(importlib.import_module(mod), cls)()
+from vivace.envs import ENV_REGISTRY, make_env  # noqa: E402  (after the env vars above)
 
 
 def is_correct(env_name: str, response: str, answer: str) -> bool:
@@ -50,7 +38,7 @@ def is_correct(env_name: str, response: str, answer: str) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True, help="HF model id, e.g. Qwen/Qwen2.5-0.5B")
-    ap.add_argument("--env", required=True, choices=list(ENV_CLASSES))
+    ap.add_argument("--env", required=True, choices=sorted(ENV_REGISTRY))
     ap.add_argument("--k", type=int, default=8, help="number of samples per problem")
     ap.add_argument("--max-new-tokens", type=int, default=1024)
     ap.add_argument("--temperature", type=float, default=0.7)
@@ -67,7 +55,7 @@ def main() -> int:
     ap.add_argument("--skip-greedy", action="store_true", help="skip pass@1 (sampled-only)")
     args = ap.parse_args()
 
-    env = load_env(args.env)
+    env = make_env(args.env)
     examples = env.load_split("eval")
     if args.n_problems is not None:
         examples = examples[: args.n_problems]
@@ -86,7 +74,6 @@ def main() -> int:
     max_model_len = args.max_model_len or (max(len(p) for p in prompts) // 3 + args.max_new_tokens + 64)
     llm = LLM(model=args.model, dtype="bfloat16",
               tensor_parallel_size=args.tp,
-              tokenizer_mode="fastokens",
               gpu_memory_utilization=args.gpu_memory_util,
               enforce_eager=True, max_model_len=max_model_len)
 

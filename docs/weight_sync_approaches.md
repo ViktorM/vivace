@@ -125,6 +125,13 @@ The "ask then broadcast" pattern: trainer instructs workers what to expect, then
 
 When this API lands in stable vLLM, it's what everyone will use. For now, most frameworks roll their own on top of `collective_rpc`.
 
+**Status, vLLM 0.34:** shipped. `LLM` exposes `init_weight_transfer_engine` / `start_weight_update` /
+`update_weights` / `finish_weight_update` (`vllm/entrypoints/rl/offline.py`), with backends `nccl`, `ipc`,
+`sparse_nccl`, `sharded_rdt` and `nccl_m2n` under `vllm/distributed/weight_transfer/`; the engine-side
+loader maps checkpoint names onto fused (`qkv_proj`) and TP-sharded parameters. vivace still uses its own
+`collective_rpc` path (below) — migrating would drop the name-fusion code and the
+`VLLM_ALLOW_INSECURE_SERIALIZATION` requirement, and is the route to TP > 1.
+
 ---
 
 ## Concurrency model (why we need a background thread)
@@ -181,7 +188,7 @@ thread.join() ←────────────────(thread ends)
 
 ### Alternative patterns (not used here)
 
-- **Async collective_rpc** — `LLM.collective_rpc` is sync-only through vLLM 0.28; the coroutine variant exists only on `AsyncLLM`. Fewer moving parts than threading, but only reachable if we switch engines (architecture.md, Path B).
+- **Async collective_rpc** — `LLM.collective_rpc` is sync-only through vLLM 0.34; the coroutine variant exists only on `AsyncLLM`. Fewer moving parts than threading, but only reachable if we switch engines (architecture.md, Path B).
 - **Persistent listener** — start a thread inside the vLLM worker at init time that loops on a queue or pipe, triggering `receiver_broadcast_loop` when a sync is requested. This is what slime and some OpenRLHF variants do. Avoids the per-sync `collective_rpc` overhead (~ms) but is more invasive: you must inject a long-running thread into the worker, manage its lifecycle, and handle cleanup on shutdown.
 - **Split sender across threads** — when the sender has a lot of CPU-side work per broadcast (e.g. building fused tensors via `torch.cat`), you can overlap that work with in-flight broadcasts. Marginal returns at this scale. Skip until profiling says otherwise.
 
@@ -274,7 +281,7 @@ The worker prints its device as `cuda:0` because of `CUDA_VISIBLE_DEVICES` remap
 
 #### Required environment
 
-The script sets `VLLM_ALLOW_INSECURE_SERIALIZATION=1` automatically. **Required** on vLLM 0.19–0.28 (default off in `vllm/envs.py`): the default serializer refuses to pickle user-defined callables through `collective_rpc`. Without it, the worker thread errors silently and the trainer hangs at the TCP rendezvous.
+The script sets `VLLM_ALLOW_INSECURE_SERIALIZATION=1` automatically. **Required** on vLLM 0.19–0.34 (default off in `vllm/envs.py`): the default serializer refuses to pickle user-defined callables through `collective_rpc`. Without it, the worker thread errors silently and the trainer hangs at the TCP rendezvous.
 
 `train.py::_maybe_enable_vllm_callable_rpc` sets it for `nccl`/`ipc` before `Trainer` builds the vLLM subprocess. Any other script shipping callables through `collective_rpc` must set it before vLLM spawns, or export it in the shell.
 

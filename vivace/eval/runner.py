@@ -147,6 +147,7 @@ def _eval_generate_hf(
             **enc,
             do_sample=False,
             max_new_tokens=max_new_tokens,
+            repetition_penalty=1.0,   # not the checkpoint's generation_config.json value
             pad_token_id=tokenizer.eos_token_id,
         )
         gen_only = gen[:, plen:]
@@ -251,6 +252,8 @@ def _sample_generate_hf(
             do_sample=True,
             temperature=temperature,
             top_p=top_p,
+            top_k=0,
+            repetition_penalty=1.0,
             max_new_tokens=max_new_tokens,
             pad_token_id=tokenizer.eos_token_id,
         )
@@ -356,7 +359,9 @@ def _vote_key(ans: str) -> str:
     everything else votes on the stripped string. LaTeX equivalence classes are
     NOT merged (would need a sympy parse per sample — too slow at eval scale)."""
     f = to_float(ans)
-    return repr(f) if f is not None else ans.strip()
+    if f is None or abs(f) >= 2**53:   # past 2**53 a float merges neighbouring integers
+        return ans.strip()
+    return repr(f)
 
 
 def pass_at_k(

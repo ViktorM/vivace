@@ -20,6 +20,7 @@ def sample_responses(
     temperature: float,
     top_p: float,
     device: str = "cuda",
+    top_k: int = -1,
 ) -> tuple[torch.Tensor, list[str], int, torch.Tensor]:
     """Batched HF sampling. Generates one response per entry in `prompts`.
 
@@ -66,6 +67,10 @@ def sample_responses(
       anything. Without it generate() just does greedy.
     - pad_token_id=tokenizer.eos_token_id avoids a warning AND ensures
       eval-time padding behaves correctly.
+    - top_k and repetition_penalty are passed explicitly: generate() otherwise
+      inherits them from the checkpoint's generation_config.json (Qwen2.5
+      Instruct ships top_k=20, repetition_penalty=1.1), and the samples would no
+      longer come from the softmax(logits / T) the loss assumes.
     - The returned full_ids contains BOTH prompt and response. The trainer
       uses prompt_len to slice them apart for log-prob recomputation.
     - Don't run this under torch.compile — generate() and torch.compile
@@ -78,6 +83,8 @@ def sample_responses(
     model.eval()
     gen = model.generate(**enc, do_sample=True, max_new_tokens=max_new_tokens,
                          temperature=temperature, top_p=top_p,
+                         top_k=top_k if top_k > 0 else 0,   # 0 disables top-k in HF
+                         repetition_penalty=1.0,
                          pad_token_id=tokenizer.eos_token_id)
     if was_training:
         model.train()

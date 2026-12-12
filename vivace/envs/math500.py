@@ -14,6 +14,7 @@ from typing import Callable
 
 from vivace.envs.base import Env, Example
 from vivace.envs.math_prompt import SYSTEM_PROMPT, make_prompt
+from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.rewards import (
     _math_correct,
     extract_answer,
@@ -36,7 +37,8 @@ class MATH500Env(Env):
         if self._eval is not None:
             return
         from datasets import load_dataset
-        ds = load_dataset("HuggingFaceH4/MATH-500", split="test")
+        ds = load_dataset("HuggingFaceH4/MATH-500", split="test",
+                          revision=DATASET_REVISIONS["HuggingFaceH4/MATH-500"])
         rows = [
             Example(
                 problem=row["problem"],

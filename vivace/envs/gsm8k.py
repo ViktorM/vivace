@@ -8,10 +8,12 @@ the format rewards in `vivace/rewards.py` score.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Callable
 
 from vivace.envs.base import Env, Example
 from vivace.envs.math import _extract_boxed
+from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.rewards import (
     DEFAULT_REWARD_CONFIG,
     RewardConfig,
@@ -45,7 +47,9 @@ def parse_gsm8k_row(row: dict) -> Example:
     return Example(
         problem=row["question"],
         answer=answer,
-        metadata={"reasoning": reasoning, "id": str(hash(row["question"]))},
+        # sha1, not hash(): str hashes are salted per process, so ids would differ across ranks and runs.
+        metadata={"reasoning": reasoning,
+                  "id": hashlib.sha1(row["question"].encode()).hexdigest()[:12]},
     )
 
 
@@ -75,7 +79,7 @@ class GSM8KEnv(Env):
             return
         from datasets import load_dataset
 
-        ds = load_dataset("openai/gsm8k", "main")
+        ds = load_dataset("openai/gsm8k", "main", revision=DATASET_REVISIONS["openai/gsm8k"])
         self._splits["train"] = [parse_gsm8k_row(ex) for ex in ds["train"]]
         eval_examples = [parse_gsm8k_row(ex) for ex in ds["test"]]
         if self.n_eval is not None:

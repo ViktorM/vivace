@@ -40,9 +40,9 @@ class _Model(nn.Module):           # a parent so names carry a dotted prefix, as
         return self.attn(x)
 
 
-def _lora_model(seed=0):
+def _lora_model(seed=0, dtype=torch.bfloat16):
     torch.manual_seed(seed)
-    base = _Model().to(torch.bfloat16)
+    base = _Model().to(dtype)
     pm = get_peft_model(base, LoraConfig(r=16, lora_alpha=32, target_modules=["q_proj", "k_proj", "v_proj", "o_proj"], lora_dropout=0.0))
     return pm
 
@@ -99,3 +99,21 @@ def test_sync_names_resolve_targets_to_buffers_and_the_rest_to_params():
     for comp in fusion_map["attn.qkv_proj.weight"] + ["attn.o_proj.weight"]:
         assert named[comp].data_ptr() == merged[comp].data_ptr(), comp     # targets ship from the buffers ...
     assert named["attn.up_proj.weight"].data_ptr() == pm.base_model.model.attn.up_proj.weight.data_ptr()  # ... the rest from the live param
+
+
+def test_base_is_untouched_for_every_float_dtype():
+    # For an fp32 base, `w.float()` is `w`: an in-place add on it would write the LoRA
+    # delta into the frozen weights on every sync (the KL reference drifts, the delta
+    # is applied twice). The buffers must be filled from a copy whatever the dtype.
+    for dtype in (torch.float32, torch.float16, torch.bfloat16):
+        pm = _lora_model(dtype=dtype)
+        before = {n: p.detach().clone() for n, p in pm.named_parameters() if n.endswith("base_layer.weight")}
+        merged = allocate_merged_buffers(pm)
+        for _ in range(3):
+            _randomize_adapter(pm)
+            fill_merged_buffers(pm, merged)
+        for n, p in pm.named_parameters():
+            if n.endswith("base_layer.weight"):
+                assert torch.equal(p, before[n]), (dtype, n)
+        for name, mod in lora_layers(pm):                      # and the buffer really holds base + delta
+            assert not torch.equal(merged[name], mod.base_layer.weight), (dtype, name)
