@@ -211,3 +211,31 @@ def test_warm_verify_pool_starts_its_workers():
     rewards.warm_verify_pool()
     assert len(rewards._VERIFY_POOL._processes) >= 1
     assert all(p.is_alive() for p in rewards._VERIFY_POOL._processes.values())
+
+
+def test_math_correct_compares_large_integers_exactly():
+    # 3*2**60 - 1 and its neighbour are the same float; SmallMath has 19-digit answers.
+    from vivace.rewards import _math_correct, math_correct_batch
+    gt = "3458764513820540927"
+    assert _math_correct(gt, gt)
+    assert not _math_correct(gt, "3458764513820540928")
+    assert math_correct_batch([gt, gt], [gt, "3458764513820540928"]) == [True, False]
+
+
+def test_math_correct_numeric_formatting_variants_still_match():
+    from vivace.rewards import _math_correct
+    assert _math_correct("72", "72.0")
+    assert _math_correct("0.5", "+0.50")
+    assert not _math_correct("72", "72.001")
+
+
+def test_math_correct_on_competition_answer_shapes():
+    # Shapes in the MathArena sets. Pins what math_verify does with them, so a
+    # math_verify upgrade that shifts those eval numbers shows up here.
+    from vivace.rewards import _math_correct
+    assert _math_correct("13,14,18", "18, 14, 13")               # value lists: order-free
+    assert not _math_correct("13,14,18", "13, 14")
+    assert _math_correct("2^{99}", "633825300114114700748351602688")
+    assert not _math_correct("2^{99}", "633825300114114700748351602689")
+    assert _math_correct("74^\\circ", "74")
+    assert _math_correct("\\frac{\\sqrt{1740}}{3}", "\\frac{2\\sqrt{435}}{3}")

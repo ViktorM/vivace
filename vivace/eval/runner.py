@@ -359,7 +359,9 @@ def _vote_key(ans: str) -> str:
     everything else votes on the stripped string. LaTeX equivalence classes are
     NOT merged (would need a sympy parse per sample — too slow at eval scale)."""
     f = to_float(ans)
-    return repr(f) if f is not None else ans.strip()
+    if f is None or abs(f) >= 2**53:   # past 2**53 a float merges neighbouring integers
+        return ans.strip()
+    return repr(f)
 
 
 def pass_at_k(

@@ -18,6 +18,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Optional
 
 
@@ -247,10 +248,8 @@ def _math_correct(gt: str, pred: str, tol: float = 1e-6) -> bool:
         return False
     gt_s, pred_s = gt.strip(), pred.strip()
     if _PURE_NUM_RE.match(gt_s) and _PURE_NUM_RE.match(pred_s):
-        try:
-            return abs(float(gt_s) - float(pred_s)) < tol
-        except ValueError:
-            pass
+        # Decimal, not float: integers past 2**53 must not round onto each other.
+        return abs(Decimal(gt_s) - Decimal(pred_s)) < Decimal(str(tol))
     try:
         from math_verify import parse, verify
 

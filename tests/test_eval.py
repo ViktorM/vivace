@@ -93,3 +93,12 @@ def test_maj_at_k_pools_comma_variant_votes():
     # tie 2-2 broken first-seen -> correct bucket; make it strict with a 3rd variant
     samples.append(_resp("1200.0"))
     assert maj_at_k([samples], [_ex("1200")], env, k=5) == 1.0
+
+
+def test_maj_at_k_does_not_pool_distinct_large_integers():
+    env = MATH500Env()
+    # Neighbouring 19-digit integers are the same float. A float vote key pools
+    # all three, and the wrong first sample then stands for the bucket.
+    gt = "3458764513820540927"
+    samples = [_resp("3458764513820540928"), _resp(gt), _resp(gt)]
+    assert maj_at_k([samples], [_ex(gt)], env, k=3) == 1.0
