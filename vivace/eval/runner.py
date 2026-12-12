@@ -54,7 +54,11 @@ def evaluate_model(
     correct_list, incorrect_list = [], []
     t0 = time.time()
 
-    if vllm_worker is not None:
+    if not subset:
+        # Empty shard (eval_n < world_size): nothing to generate. The counts below
+        # come out zero, and the trainer sums counts across ranks.
+        all_responses = []
+    elif vllm_worker is not None:
         # --- vLLM path: batch all prompts, greedy decode ---
         all_responses = _eval_generate_vllm(
             vllm_worker, tokenizer, subset, env,
@@ -106,18 +110,19 @@ def evaluate_model(
             incorrect_list.append(detail)
 
     total = len(subset)
+    den = max(total, 1)                # an empty shard reports 0.0 rates, not a ZeroDivisionError
     elapsed = time.time() - t0
     backend = "vllm" if vllm_worker else "hf"
     return (
         {
             "n": total,
-            "format_rate_pct": 100.0 * format_ok / total,
-            "accuracy_pct": 100.0 * correct / total,
-            "avg_reward": reward_sum / total,
+            "format_rate_pct": 100.0 * format_ok / den,
+            "accuracy_pct": 100.0 * correct / den,
+            "avg_reward": reward_sum / den,
             "avg_length_tokens": float(np.mean(token_lengths)) if token_lengths else 0.0,
             "avg_length_chars": float(np.mean(char_lengths)) if char_lengths else 0.0,
             "n_capped": n_capped,
-            "cap_rate_pct": 100.0 * n_capped / total if total else 0.0,
+            "cap_rate_pct": 100.0 * n_capped / den,
             "eval_time_s": elapsed,
             "eval_backend": backend,
             "n_correct": correct,
