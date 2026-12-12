@@ -8,7 +8,7 @@ ground truth as wrong regardless of the response.
 from vivace.envs.base import Example
 from vivace.envs.gsm8k import GSM8KEnv
 from vivace.envs.math500 import MATH500Env
-from vivace.eval.runner import maj_at_k, pass_at_k
+from vivace.eval.runner import evaluate_model, maj_at_k, pass_at_k
 
 
 def _resp(answer: str) -> str:
@@ -102,3 +102,21 @@ def test_maj_at_k_does_not_pool_distinct_large_integers():
     gt = "3458764513820540927"
     samples = [_resp("3458764513820540928"), _resp(gt), _resp(gt)]
     assert maj_at_k([samples], [_ex(gt)], env, k=3) == 1.0
+
+
+# --- evaluate_model: empty shard ---------------------------------------------
+
+def test_evaluate_model_empty_shard_reports_zero_counts():
+    # With eval_n < world_size a rank's shard is empty. It must report zero
+    # counts (the trainer sums counts across ranks), not divide by zero.
+    class _Model:
+        training = False
+        def eval(self): pass
+        def train(self): pass
+
+    metrics, correct, incorrect = evaluate_model(_Model(), None, [], GSM8KEnv(), n=-1, device="cpu")
+    assert (metrics["n"], metrics["n_correct"], metrics["n_format_ok"], metrics["n_capped"]) == (0, 0, 0, 0)
+    assert metrics["accuracy_pct"] == 0.0 and metrics["format_rate_pct"] == 0.0 and metrics["avg_reward"] == 0.0
+    assert metrics["reward_sum"] == 0.0 and metrics["token_sum"] == 0.0 and metrics["char_sum"] == 0.0
+    assert correct == [] and incorrect == []
+
