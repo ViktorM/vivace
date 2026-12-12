@@ -104,6 +104,38 @@ def test_maj_at_k_does_not_pool_distinct_large_integers():
     assert maj_at_k([samples], [_ex(gt)], env, k=3) == 1.0
 
 
+# --- maj@k: one answer written several ways ----------------------------------
+
+def test_maj_at_k_pools_boxed_and_bare_forms_of_one_answer():
+    env = MATH500Env()
+    # The right answer bare, boxed, and boxed between math delimiters, against two
+    # identical wrong votes. Keyed on the raw block each form has one vote and
+    # '7' wins with two.
+    samples = [_resp("5"), _resp("\\boxed{5}"), _resp("$\\boxed{5}$"), _resp("7"), _resp("7")]
+    assert maj_at_k([samples], [_ex("5")], env, k=5) == 1.0
+
+
+def test_maj_at_k_votes_on_the_box_when_prose_surrounds_it():
+    env = MATH500Env()
+    samples = [_resp("\\boxed{\\frac{1}{2}}"), _resp("So the value is \\boxed{\\frac{1}{2}}."),
+               _resp("Hence $\\boxed{\\frac{1}{2}}$"), _resp("3"), _resp("3")]
+    assert maj_at_k([samples], [_ex("\\frac{1}{2}")], env, k=5) == 1.0
+
+
+def test_maj_at_k_ignores_math_delimiters_around_the_answer():
+    env = MATH500Env()
+    samples = [_resp("\\frac{7}{3}"), _resp("$\\frac{7}{3}$"), _resp("\\(\\frac{7}{3}\\)"),
+               _resp("2"), _resp("2")]
+    assert maj_at_k([samples], [_ex("\\frac{7}{3}")], env, k=5) == 1.0
+
+
+def test_maj_at_k_keeps_different_boxed_answers_apart():
+    env = MATH500Env()
+    # Pooling notations must not pool answers: two votes for 6 beat one for 5.
+    samples = [_resp("\\boxed{6}"), _resp("$\\boxed{6}$"), _resp("5")]
+    assert maj_at_k([samples], [_ex("5")], env, k=3) == 0.0
+
+
 # --- evaluate_model: empty shard ---------------------------------------------
 
 def test_evaluate_model_empty_shard_reports_zero_counts():
