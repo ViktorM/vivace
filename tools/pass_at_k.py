@@ -4,8 +4,8 @@ Reports:
   pass@1     — greedy accuracy (T=0, single sample per problem)
   pass@k     — fraction of problems where ≥1 of k T-sampled responses is correct
 
-Uses the same `env.format_prompt` and correctness reward as the training pipeline
-so the baseline is directly comparable to wandb's eval/{env}/accuracy_pct.
+Uses the same `env.format_prompt` and verifier (`env.is_correct`) as the trainer's
+eval, so the baseline is directly comparable to wandb's eval/{env}/accuracy_pct.
 
 Usage:
   .venv/bin/python tools/pass_at_k.py \\
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import os
 import sys
 
@@ -25,14 +26,26 @@ os.environ.setdefault("VLLM_USE_FASTOKENS", "1")  # Rust BPE backend (vLLM 0.22+
 
 
 from vivace.envs import ENV_REGISTRY, make_env  # noqa: E402  (after the env vars above)
+from vivace.envs.base import Example  # noqa: E402
+
+
+@functools.lru_cache(maxsize=None)
+def _env(env_name: str):
+    return make_env(env_name)
 
 
 def is_correct(env_name: str, response: str, answer: str) -> bool:
-    """Same matcher env.is_correct uses for eval/{env}/accuracy_pct."""
-    from vivace.rewards import correctness_reward, math_correctness_reward
-    if env_name == "gsm8k":
-        return correctness_reward([response], [answer])[0] > 0
-    return math_correctness_reward([response], [answer])[0] > 0  # math500, aime*
+    """The env's own verifier: the matcher behind eval/{env}/accuracy_pct. Not the
+    training reward, which for gsm8k is stricter (a boxed answer scores 0)."""
+    return _env(env_name).is_correct(response, Example(problem="", answer=answer))
+
+
+def context_needed(tokenizer, prompts: list[str], max_new_tokens: int) -> int:
+    """Context that holds the longest prompt plus the whole output budget, from real
+    token counts. A characters/3 estimate undercounts LaTeX-heavy prompts and then
+    silently shortens their budget."""
+    longest = max(len(ids) for ids in tokenizer(prompts)["input_ids"])
+    return longest + max_new_tokens + 64
 
 
 def main() -> int:
@@ -50,7 +63,7 @@ def main() -> int:
     ap.add_argument("--tp", type=int, default=1,
                     help="tensor_parallel_size; use 2 to shard 7B+ across both 4090s")
     ap.add_argument("--max-model-len", type=int, default=None,
-                    help="default: prompt_max + max_new_tokens + 64")
+                    help="default: longest prompt in tokens + max_new_tokens + 64")
     ap.add_argument("--out", default=None, help="optional per-problem CSV")
     ap.add_argument("--skip-greedy", action="store_true", help="skip pass@1 (sampled-only)")
     args = ap.parse_args()
@@ -71,7 +84,10 @@ def main() -> int:
     print(f"  max_new:     {args.max_new_tokens}")
 
     from vllm import LLM, SamplingParams
-    max_model_len = args.max_model_len or (max(len(p) for p in prompts) // 3 + args.max_new_tokens + 64)
+    max_model_len = args.max_model_len
+    if max_model_len is None:
+        from transformers import AutoTokenizer
+        max_model_len = context_needed(AutoTokenizer.from_pretrained(args.model), prompts, args.max_new_tokens)
     llm = LLM(model=args.model, dtype="bfloat16",
               tensor_parallel_size=args.tp,
               gpu_memory_utilization=args.gpu_memory_util,
