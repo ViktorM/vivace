@@ -15,4 +15,5 @@ DATASET_REVISIONS: dict[str, str] = {
     "Maxwell-Jia/AIME_2024":     "8d88b2876a82a080e2f172cc9b25d0d9d2cb4792",
     "opencompass/AIME2025":      "a6ad95f611d72cf628a80b58bd0432ef6638f958",
     "MathArena/aime_2026":       "d61f486805306e6e6b5913504c07763a99e1b112",
+    "zwhe99/DeepMath-103K":      "5cf055d1fe3d7a2eb19719ac020211469736ae44",
 }

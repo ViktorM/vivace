@@ -149,7 +149,7 @@ vivace/                    # installable package
 ├── envs/                  # Benchmark wrappers behind a common Env interface
 │   ├── base.py            # Env ABC + Example
 │   ├── gsm8k.py           # GSM8K
-│   ├── math.py            # MATH (Hendrycks) — train env
+│   ├── math.py            # MATH (Hendrycks) and DeepMath-103K — train env
 │   ├── math500.py         # MATH-500 — held-out 500-problem eval
 │   ├── aime.py            # AIME 2024 / 2025 / 2026
 │   ├── math_prompt.py     # shared math prompt + answer-extraction utilities

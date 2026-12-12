@@ -3,16 +3,17 @@
 Loads competition-math training data via the `corpus` parameter:
 
     corpus="hendrycks"  → EleutherAI/hendrycks_math (7 subject configs, ~7.5K train)
+    corpus="deepmath"   → zwhe99/DeepMath-103K (103K, difficulty 3-9 in 0.5 steps)
     corpus="numina"     → not yet wired
-    corpus="deepmath"   → not yet wired
 
 The eval counterpart is `MATH500Env` (500-problem held-out subset of the MATH
 test split). Training on MATH-500 leaks the eval set, so this env intentionally
 does not expose the test split — pair it with MATH500Env for evaluation.
 
-Ground-truth answers are extracted from the `\\boxed{...}` block at the end of
+Hendrycks ground truths are extracted from the `\\boxed{...}` block at the end of
 each problem's `solution` field — the standard answer-marker convention used
-across MATH-derivative datasets.
+across MATH-derivative datasets. DeepMath ships a `final_answer` column; 18 % of
+those are Yes/No/True/False (50 % at difficulty >= 8) — see `drop_binary`.
 """
 
 from __future__ import annotations
@@ -65,6 +66,23 @@ def _extract_boxed(text: str) -> str | None:
     return None
 
 
+_DEEPMATH = "zwhe99/DeepMath-103K"
+_BINARY_ANSWERS = frozenset({"yes", "no", "true", "false"})
+
+
+def parse_deepmath_row(row: dict) -> Example | None:
+    """One DeepMath-103K row → Example; None when there is no answer to verify against."""
+    answer = (row["final_answer"] or "").strip()
+    if not answer:
+        return None
+    return Example(
+        problem=row["question"],
+        answer=answer,
+        difficulty=row["difficulty"] if row["difficulty"] >= 0 else None,   # -1.0 = unrated
+        topic=row["topic"],
+    )
+
+
 def _level_to_float(level: str | None) -> float | None:
     """'Level 5' → 5.0; missing or malformed → None."""
     if not level:
@@ -79,6 +97,11 @@ class MATHEnv(Env):
     `reward_overrides` lets a yaml override individual RewardConfig fields
     (e.g. `{"correct_bonus": 5.0, "strict_format_bonus": 0.05}`) without
     needing a new env class. Configure via `env_kwargs` in the trainer yaml.
+
+    `min_difficulty` / `max_difficulty` (inclusive) keep rows by `Example.difficulty`
+    — Hendrycks levels 1-5, DeepMath 3-9; unrated rows are dropped when either is set.
+    `drop_binary` removes Yes/No/True/False answers, which a guess gets right.
+    `n_train` truncates after these filters.
     """
 
     name = "math"
@@ -88,9 +111,15 @@ class MATHEnv(Env):
         corpus: str = "hendrycks",
         n_train: int | None = None,
         reward_overrides: dict | None = None,
+        min_difficulty: float | None = None,
+        max_difficulty: float | None = None,
+        drop_binary: bool = False,
     ):
         self.corpus = corpus
         self.n_train = n_train
+        self.min_difficulty = min_difficulty
+        self.max_difficulty = max_difficulty
+        self.drop_binary = drop_binary
         if reward_overrides:
             base = DEFAULT_REWARD_CONFIG.__dict__
             self._reward_cfg: RewardConfig = RewardConfig(**{**base, **reward_overrides})
@@ -102,16 +131,22 @@ class MATHEnv(Env):
         if self._train is not None:
             return
         if self.corpus == "hendrycks":
-            self._train = self._load_hendrycks()
-        elif self.corpus in {"numina", "deepmath"}:
-            raise NotImplementedError(
-                f"corpus={self.corpus!r} not yet wired; only 'hendrycks' is implemented"
-            )
+            rows = self._load_hendrycks()
+        elif self.corpus == "deepmath":
+            rows = self._load_deepmath()
+        elif self.corpus == "numina":
+            raise NotImplementedError("corpus='numina' not yet wired")
         else:
             raise ValueError(f"unknown corpus: {self.corpus!r}")
 
-        if self.n_train is not None:
-            self._train = self._train[: self.n_train]
+        lo, hi = self.min_difficulty, self.max_difficulty
+        if lo is not None or hi is not None:
+            rows = [ex for ex in rows if ex.difficulty is not None
+                    and (lo is None or ex.difficulty >= lo)
+                    and (hi is None or ex.difficulty <= hi)]
+        if self.drop_binary:
+            rows = [ex for ex in rows if ex.answer.lower() not in _BINARY_ANSWERS]
+        self._train = rows[: self.n_train] if self.n_train is not None else rows
 
     def _load_hendrycks(self) -> list[Example]:
         from datasets import load_dataset
@@ -133,6 +168,14 @@ class MATHEnv(Env):
                     metadata={"subject": subj},
                 ))
         return rows
+
+    def _load_deepmath(self) -> list[Example]:
+        from datasets import load_dataset
+        # columns=: the three R1 solution columns are 2.1 GB and unused; without them
+        # the first load reads ~30 MB (about 2 minutes), then it is cached.
+        ds = load_dataset(_DEEPMATH, split="train", revision=DATASET_REVISIONS[_DEEPMATH],
+                          columns=["question", "final_answer", "difficulty", "topic"])
+        return [ex for ex in map(parse_deepmath_row, ds) if ex is not None]
 
     def load_split(self, split: str) -> list[Example]:
         if split == "eval":
