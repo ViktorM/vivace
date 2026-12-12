@@ -56,6 +56,46 @@ def log_metrics(metrics: dict[str, float], step: int, is_main: bool = True) -> N
     wandb.log(metrics, step=step)
 
 
+# Eval-result fields that are not charted. Each was a straight line or a second
+# copy of another chart on the 1,000-step 7B run of 2026-12-12 (six eval sets):
+#   n             the size of the eval set; constant, kept once in the run config
+#   n_correct     = accuracy_pct    * n / 100
+#   n_format_ok   = format_rate_pct * n / 100
+#   n_capped      = cap_rate_pct    * n / 100
+#   eval_backend  text; the config already has `eval_use_vllm`
+#   label         text; the step and the set name, both already on the chart
+# The fields stay in the eval result itself (console table, eval_samples files).
+EVAL_FIELDS_NOT_CHARTED = frozenset(
+    {"n", "n_correct", "n_format_ok", "n_capped", "eval_backend", "label"}
+)
+
+
+def eval_metrics_for_wandb(env_name: str, metrics: dict[str, Any]) -> dict[str, float]:
+    """The fields of one eval result that are charted, keyed `eval/<set>/<field>`."""
+    return {
+        f"eval/{env_name}/{k}": v
+        for k, v in metrics.items()
+        if k not in EVAL_FIELDS_NOT_CHARTED
+    }
+
+
+def log_eval_metrics(
+    env_name: str, metrics: dict[str, Any], step: int, is_main: bool = True
+) -> None:
+    """Log one eval set's result at `step` (no-op if disabled / not main).
+
+    The set size goes to the run config as `eval_n_<set>` instead of a chart:
+    it shows whether the eval ran on the whole set, and it never changes.
+    """
+    if not is_main or not _WANDB_OK:
+        return
+    import wandb
+
+    if "n" in metrics:
+        wandb.config.update({f"eval_n_{env_name}": int(metrics["n"])}, allow_val_change=True)
+    wandb.log(eval_metrics_for_wandb(env_name, metrics), step=step)
+
+
 def finish_wandb(is_main: bool = True) -> None:
     """Close the wandb run if active."""
     global _WANDB_OK
