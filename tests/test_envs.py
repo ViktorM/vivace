@@ -1,15 +1,27 @@
-"""Env tests: row parsing, pinned loads, train filters.
+"""Env tests: row parsing, registry names, pinned loads, train filters.
 
-No network: `datasets.load_dataset` is stubbed, and the rows are made up.
+No network: `datasets.load_dataset` is stubbed, and the rows are made up (the
+MathArena sets are CC BY-NC-SA, so none of their problems are copied here).
 """
 
 import datasets
 import pytest
 
+from vivace.envs import make_env
 from vivace.envs.math import MATHEnv, parse_deepmath_row
+from vivace.envs.matharena import parse_matharena_row
 from vivace.envs.revisions import DATASET_REVISIONS
 
 DEEPMATH = "zwhe99/DeepMath-103K"
+MATHARENA = {
+    "hmmt_feb25": "MathArena/hmmt_feb_2025",
+    "hmmt_nov25": "MathArena/hmmt_nov_2025",
+    "hmmt_feb26": "MathArena/hmmt_feb_2026",
+    "brumo25":    "MathArena/brumo_2025",
+    "smt25":      "MathArena/smt_2025",
+    "cmimc25":    "MathArena/cmimc_2025",
+    "smallmath":  "MathArena/smallmath",
+}
 
 
 @pytest.fixture
@@ -92,3 +104,49 @@ def test_n_train_applies_after_the_filters(hub):
                           for i, d in enumerate([3.0, 6.0, 6.0, 6.0])]
     env = MATHEnv(corpus="deepmath", min_difficulty=5, n_train=2)
     assert [ex.answer for ex in env.load_split("train")] == ["1", "2"]
+
+
+# --- MathArena competition sets (eval-only) ----------------------------------
+
+def test_matharena_row_maps_fields():
+    ex = parse_matharena_row({"problem_idx": 3, "problem": "Compute x.", "answer": " \\frac{1}{2} ",
+                              "problem_type": ["Combinatorics", " Number Theory"]})
+    assert ex.problem == "Compute x."
+    assert ex.answer == "\\frac{1}{2}"
+    assert ex.topic == "Combinatorics, Number Theory"
+    assert ex.difficulty is None
+    assert ex.metadata == {"problem_idx": 3}
+
+
+@pytest.mark.parametrize("extra", [{}, {"problem_type": None}])
+def test_matharena_row_without_problem_type(extra):
+    # hmmt_nov_2025 has no such column; smallmath leaves it null on some rows.
+    ex = parse_matharena_row({"problem_idx": 1, "problem": "p", "answer": "3", **extra})
+    assert ex.topic is None
+
+
+def test_smallmath_row_carries_level_and_stable_id():
+    # problem_idx repeats across source competitions there; stable_id is the unique key.
+    ex = parse_matharena_row({"problem_idx": 15, "problem": "p", "answer": "83", "level": 6,
+                              "stable_id": "some_meet_2026_15",
+                              "source_competition": "Some Meet 2026", "problem_type": None})
+    assert ex.difficulty == 6.0
+    assert ex.metadata == {"problem_idx": 15, "stable_id": "some_meet_2026_15",
+                           "source_competition": "Some Meet 2026"}
+
+
+@pytest.mark.parametrize("name", MATHARENA)
+def test_matharena_env_is_registered_and_eval_only(name):
+    env = make_env(name)
+    assert env.name == name
+    with pytest.raises(ValueError, match="eval-only"):
+        env.load_split("train")
+
+
+@pytest.mark.parametrize("name,repo", MATHARENA.items())
+def test_matharena_env_loads_its_pinned_repo(hub, name, repo):
+    hub.rows[repo] = [{"problem_idx": 1, "problem": "p1", "answer": "2^{9}"},
+                      {"problem_idx": 2, "problem": "p2", "answer": "5"}]
+    examples = make_env(name).load_split("eval")
+    assert [(ex.problem, ex.answer) for ex in examples] == [("p1", "2^{9}"), ("p2", "5")]
+    assert hub.calls == [(repo, {"split": "train", "revision": DATASET_REVISIONS[repo]})]

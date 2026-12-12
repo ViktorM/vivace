@@ -152,6 +152,7 @@ vivace/                    # installable package
 │   ├── math.py            # MATH (Hendrycks) and DeepMath-103K — train env
 │   ├── math500.py         # MATH-500 — held-out 500-problem eval
 │   ├── aime.py            # AIME 2024 / 2025 / 2026
+│   ├── matharena.py       # HMMT, BRUMO, SMT, CMIMC 2025-26 and SmallMath — eval
 │   ├── math_prompt.py     # shared math prompt + answer-extraction utilities
 │   └── __init__.py        # ENV_REGISTRY + make_env + register_env
 ├── rewards.py             # Rule-based reward functions
