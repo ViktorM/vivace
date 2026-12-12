@@ -39,7 +39,7 @@ from vivace.rollout.vllm_worker import VLLMRolloutWorker
 from vivace.rewards import extract_answer
 from vivace.eval.runner import evaluate_model, compare_metrics, sample_evaluate
 from vivace.utils.stats import TrainingStats
-from vivace.utils.logging import ConsoleLogger, init_wandb, log_metrics, finish_wandb
+from vivace.utils.logging import ConsoleLogger, init_wandb, log_metrics, log_eval_metrics, finish_wandb
 from vivace.utils.perf import Timer, throughput
 from vivace.utils.profiling import ProfilingConfig, create_profiler, export_and_summarize
 from vivace.utils.weight_sync import fill_merged_buffers, sender_broadcast_loop
@@ -1394,7 +1394,7 @@ class Trainer:
                     f"capped={m.get('cap_rate_pct', 0):.1f}%  "
                     f"({backend}, {m.get('eval_time_s', 0):.1f}s)"
                 )
-                log_metrics({f"eval/{env_name}/{k}": v for k, v in m.items()}, step=0)
+                log_eval_metrics(env_name, m, step=0)
             self.stats.eval_steps.append(0)
             self.stats.eval_accuracy.append(baseline_metrics["accuracy_pct"])
             self.stats.eval_format_rate.append(baseline_metrics["format_rate_pct"])
@@ -1656,7 +1656,7 @@ class Trainer:
                             f"reward={m['avg_reward']:.3f}  "
                             f"({m.get('eval_time_s', 0):.1f}s)"
                         )
-                        log_metrics({f"eval/{env_name}/{k}": v for k, v in m.items()}, step)
+                        log_eval_metrics(env_name, m, step)
                     self.stats.eval_steps.append(step)
                     self.stats.eval_accuracy.append(primary_metrics["accuracy_pct"])
                     self.stats.eval_format_rate.append(primary_metrics["format_rate_pct"])
@@ -1703,10 +1703,7 @@ class Trainer:
                     f"capped={m.get('cap_rate_pct', 0):.1f}%  "
                     f"({m.get('eval_time_s', 0):.1f}s)"
                 )
-                log_metrics(
-                    {f"eval/{env_name}/{k}": v for k, v in m.items()},
-                    step=self.cfg.num_steps,
-                )
+                log_eval_metrics(env_name, m, step=self.cfg.num_steps)
             # One Before/After table per eval env so a multi-env run shows the
             # full picture, not just the primary's delta.
             for env_name, (final_metrics_env, _, _) in final_results.items():
