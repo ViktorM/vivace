@@ -18,6 +18,7 @@ from collections import Counter
 import numpy as np
 import torch
 
+from vivace.envs.math import _extract_boxed
 from vivace.rewards import extract_answer, to_float
 
 
@@ -359,13 +360,36 @@ def preview_progress(
     model.train()
 
 
+_MATH_DELIMS = (("$$", "$$"), ("$", "$"), ("\\(", "\\)"), ("\\[", "\\]"))
+
+
+def _answer_core(ans: str) -> str:
+    """The answer inside an <answer> block without its wrapping: the contents of the
+    last balanced \\boxed{...} when there is one (prose around it is dropped), else
+    the block with one pair of enclosing math delimiters removed."""
+    boxed = _extract_boxed(ans)
+    if boxed is not None:
+        return boxed.strip()
+    core = ans.strip()
+    for lo, hi in _MATH_DELIMS:
+        inner = core[len(lo):len(core) - len(hi)]
+        if len(core) > len(lo) + len(hi) and core.startswith(lo) and core.endswith(hi) \
+                and lo not in inner and hi not in inner:
+            return inner.strip()
+    return core
+
+
 def _vote_key(ans: str) -> str:
-    """Canonical voting key: numeric answers collapse ('72' == '72.0' == '72.00');
-    everything else votes on the stripped string. LaTeX equivalence classes are
-    NOT merged (would need a sympy parse per sample — too slow at eval scale)."""
-    f = to_float(ans)
+    """Canonical voting key. One answer written several ways is one vote bucket:
+    '5', '\\boxed{5}' and '$\\boxed{5}$' share a key (see `_answer_core`), and numeric
+    answers collapse ('72' == '72.0' == '72.00'). Everything else votes on the
+    stripped string: LaTeX equivalence classes are NOT merged (would need a sympy
+    parse per sample, too slow at eval scale), and an answer written as a sentence
+    without a box keeps the whole sentence as its key."""
+    core = _answer_core(ans)
+    f = to_float(core)
     if f is None or abs(f) >= 2**53:   # past 2**53 a float merges neighbouring integers
-        return ans.strip()
+        return core
     return repr(f)
 
 
