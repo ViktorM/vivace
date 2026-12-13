@@ -198,7 +198,7 @@ def test_gsm8k_is_correct_boxed_first():
     assert env.is_correct("<think>x</think>\n<answer>\nSo the total is \\boxed{42}.\n</answer>", ex)  # MATH style
     assert env.is_correct("<answer>\nThus \\boxed{\\$42} dollars.\n</answer>", ex)                  # LaTeX in the box
     assert not env.is_correct("<answer>\nFirst \\boxed{42}, finally \\boxed{41}.\n</answer>", ex)   # last box counts
-    assert not env.is_correct("<answer>\nThe answer is 42 dollars.\n</answer>", ex)                 # prose still misses
+    assert env.is_correct("<answer>\nThe answer is 42 dollars.\n</answer>", ex)                     # prose, no box: the last number (a miss before Dec 2026)
     assert env.is_correct("<answer>\nSo \\boxed{\\frac{84}{2}}.\n</answer>", ex)                       # nested braces
     assert not env.is_correct("<answer>\n\\boxed{42} then \\boxed{\\frac{82}{2}}.\n</answer>", ex)     # nested last box wins
     assert env.is_correct("<answer>\n\\boxed{42}\n</answer>", Example(problem="p", answer=42.0, metadata={}))  # float GT (old dumps)

@@ -152,3 +152,40 @@ def test_evaluate_model_empty_shard_reports_zero_counts():
     assert metrics["reward_sum"] == 0.0 and metrics["token_sum"] == 0.0 and metrics["char_sum"] == 0.0
     assert correct == [] and incorrect == []
 
+
+# --- GSM8K: an answer written as a sentence -----------------------------------
+# A base model, and a MATH-trained one on some checkpoints, answers a word problem with a sentence in the
+# answer block ("Sally spends a total of $32."). With no \boxed{} in the block the last number is the answer.
+
+def test_gsm8k_sentence_answer_is_read_by_its_last_number():
+    env = GSM8KEnv()
+    assert env.is_correct(_resp("Sally spends a total of $32."), _ex("32"))
+    assert env.is_correct(_resp("It took Anna 7 hours to finish the puzzle."), _ex("7"))
+    assert env.is_correct(_resp("The total is 1,200 dollars."), _ex("1200"))
+    assert env.is_correct(_resp("She pays $12.50 in all"), _ex("12.5"))
+    assert env.is_correct(_resp("The temperature is -5 degrees."), _ex("-5"))
+
+
+def test_gsm8k_sentence_answer_with_another_last_number_stays_wrong():
+    env = GSM8KEnv()
+    assert not env.is_correct(_resp("Pat will spend 168 dollars."), _ex("342"))
+    assert not env.is_correct(_resp("Davos paid $36 for the 2 shirts."), _ex("36"))   # the reference is there, but not last
+    assert not env.is_correct(_resp("Violetta will not get any change."), _ex("10"))
+
+
+def test_gsm8k_boxed_answer_is_not_replaced_by_a_later_number():
+    env = GSM8KEnv()
+    assert not env.is_correct(_resp("Pat spends \\boxed{168} dollars, not 342."), _ex("342"))
+    assert env.is_correct(_resp("Joey is now winning by \\boxed{5} points after 2 rounds."), _ex("5"))
+
+
+def test_gsm8k_last_number_is_read_inside_the_answer_block_only():
+    env = GSM8KEnv()
+    assert not env.is_correct("<think>\n8 + 24 = 32\n</think>\nSally spends 32.", _ex("32"))           # no answer block
+    assert not env.is_correct("<think>\n8 + 24 = 32\n</think>\n<answer>\nShe spends a lot.\n</answer>", _ex("32"))
+
+
+def test_gsm8k_hyphen_between_two_numbers_is_not_a_minus_sign():
+    env = GSM8KEnv()
+    assert env.is_correct(_resp("Somewhere in the range 5-7, so 7"), _ex("7"))
+    assert not env.is_correct(_resp("The range is 5-7"), _ex("-7"))
