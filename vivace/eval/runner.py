@@ -18,6 +18,7 @@ from collections import Counter
 import numpy as np
 import torch
 
+from vivace.envs.math import _extract_boxed
 from vivace.rewards import extract_answer, to_float
 
 
@@ -54,7 +55,11 @@ def evaluate_model(
     correct_list, incorrect_list = [], []
     t0 = time.time()
 
-    if vllm_worker is not None:
+    if not subset:
+        # Empty shard (eval_n < world_size): nothing to generate. The counts below
+        # come out zero, and the trainer sums counts across ranks.
+        all_responses = []
+    elif vllm_worker is not None:
         # --- vLLM path: batch all prompts, greedy decode ---
         all_responses = _eval_generate_vllm(
             vllm_worker, tokenizer, subset, env,
@@ -106,18 +111,19 @@ def evaluate_model(
             incorrect_list.append(detail)
 
     total = len(subset)
+    den = max(total, 1)                # an empty shard reports 0.0 rates, not a ZeroDivisionError
     elapsed = time.time() - t0
     backend = "vllm" if vllm_worker else "hf"
     return (
         {
             "n": total,
-            "format_rate_pct": 100.0 * format_ok / total,
-            "accuracy_pct": 100.0 * correct / total,
-            "avg_reward": reward_sum / total,
+            "format_rate_pct": 100.0 * format_ok / den,
+            "accuracy_pct": 100.0 * correct / den,
+            "avg_reward": reward_sum / den,
             "avg_length_tokens": float(np.mean(token_lengths)) if token_lengths else 0.0,
             "avg_length_chars": float(np.mean(char_lengths)) if char_lengths else 0.0,
             "n_capped": n_capped,
-            "cap_rate_pct": 100.0 * n_capped / total if total else 0.0,
+            "cap_rate_pct": 100.0 * n_capped / den,
             "eval_time_s": elapsed,
             "eval_backend": backend,
             "n_correct": correct,
@@ -354,13 +360,36 @@ def preview_progress(
     model.train()
 
 
+_MATH_DELIMS = (("$$", "$$"), ("$", "$"), ("\\(", "\\)"), ("\\[", "\\]"))
+
+
+def _answer_core(ans: str) -> str:
+    """The answer inside an <answer> block without its wrapping: the contents of the
+    last balanced \\boxed{...} when there is one (prose around it is dropped), else
+    the block with one pair of enclosing math delimiters removed."""
+    boxed = _extract_boxed(ans)
+    if boxed is not None:
+        return boxed.strip()
+    core = ans.strip()
+    for lo, hi in _MATH_DELIMS:
+        inner = core[len(lo):len(core) - len(hi)]
+        if len(core) > len(lo) + len(hi) and core.startswith(lo) and core.endswith(hi) \
+                and lo not in inner and hi not in inner:
+            return inner.strip()
+    return core
+
+
 def _vote_key(ans: str) -> str:
-    """Canonical voting key: numeric answers collapse ('72' == '72.0' == '72.00');
-    everything else votes on the stripped string. LaTeX equivalence classes are
-    NOT merged (would need a sympy parse per sample — too slow at eval scale)."""
-    f = to_float(ans)
+    """Canonical voting key. One answer written several ways is one vote bucket:
+    '5', '\\boxed{5}' and '$\\boxed{5}$' share a key (see `_answer_core`), and numeric
+    answers collapse ('72' == '72.0' == '72.00'). Everything else votes on the
+    stripped string: LaTeX equivalence classes are NOT merged (would need a sympy
+    parse per sample, too slow at eval scale), and an answer written as a sentence
+    without a box keeps the whole sentence as its key."""
+    core = _answer_core(ans)
+    f = to_float(core)
     if f is None or abs(f) >= 2**53:   # past 2**53 a float merges neighbouring integers
-        return ans.strip()
+        return core
     return repr(f)
 
 
