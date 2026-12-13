@@ -29,7 +29,7 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 from vivace.algos.types import RLConfig, SFTConfig, validate_rl_config
 from vivace.algos.policy_gradient import (
     build_response_mask, compute_advantages, compute_token_logprobs,
-    compute_kl, compute_loss, rl_step,
+    compute_kl, compute_loss, rl_step, trim_shared_padding,
 )
 from vivace.envs.base import Env, Example
 from vivace.envs import Env, make_env
@@ -1130,6 +1130,15 @@ class Trainer:
                 reward_components = {name: [vals[k] for k in keep]
                                      for name, vals in reward_components.items()}
 
+            # Cut the columns that are padding in every row of this micro-batch.
+            # Prompts were padded to the longest prompt of the whole step and
+            # responses to the longest sampled here, including the prompts just
+            # dropped; the forward and backward passes would run over all of it.
+            # `plen` itself stays: the next micro-batch builds its rows with it.
+            plen_mb = plen
+            if response_lengths is not None:
+                full_ids, plen_mb = trim_shared_padding(full_ids, plen, response_lengths, pad_id)
+
             for name, vals in reward_components.items():
                 component_accum.setdefault(name, []).extend(vals)
 
@@ -1144,7 +1153,7 @@ class Trainer:
             # epoch 1's policy_logp.detach(). (We had also tried vLLM's own
             # logprobs as old_logp — the peft-vs-vLLM-merged bf16 gap biases the
             # ratios; recompute-by-reuse keeps the HF-vs-HF exactness for free.)
-            mask = build_response_mask(plen, full_ids.shape[1], response_lengths)
+            mask = build_response_mask(plen_mb, full_ids.shape[1], response_lengths)
 
             # Reference forward only exists to anchor the KL term — skip the
             # whole no-grad forward when the config trains without a KL anchor.
@@ -1153,7 +1162,7 @@ class Trainer:
                 with record_function("logprob_ref"), torch.no_grad():
                     if self.compiled_ref is not None:
                         ref_logp, _, _ = compute_token_logprobs(
-                            self.compiled_ref, full_ids, plen, rl.temperature,
+                            self.compiled_ref, full_ids, plen_mb, rl.temperature,
                             pad_token_id=self.tokenizer.pad_token_id,
                             response_lengths=response_lengths,
                         )
@@ -1161,14 +1170,14 @@ class Trainer:
                         with self._inner_model.disable_adapter():
                             self.compiled_model.eval()
                             ref_logp, _, _ = compute_token_logprobs(
-                                self.compiled_model, full_ids, plen, rl.temperature,
+                                self.compiled_model, full_ids, plen_mb, rl.temperature,
                                 pad_token_id=self.tokenizer.pad_token_id,
                                 response_lengths=response_lengths,
                             )
                             self.compiled_model.train()
 
             micro_batches.append({
-                "full_ids": full_ids, "plen": plen, "adv": adv,
+                "full_ids": full_ids, "plen": plen_mb, "adv": adv,
                 "old_logp": None, "ref_logp": ref_logp, "mask": mask,
                 "token_count": mask.sum(dim=1).clamp(min=1.0),
                 "responses": responses, "rewards": rewards,
