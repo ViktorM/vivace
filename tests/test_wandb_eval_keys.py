@@ -1,10 +1,12 @@
 """What an eval result sends to wandb.
 
-Measured on the 1,000-step 7B run of 2026-12-12: of the 13 fields an eval
-result carries, six never change a chart. The set size is constant, the three
-counts repeat the percentages (count = pct * n / 100), and the two text fields
-repeat the config and the step. These tests pin that only the other seven are
-charted and that the set size is kept once, in the run config.
+Measured on the 1,000-step 7B run of 2026-12-12 (six eval sets, eleven evals):
+of the 13 fields an eval result carries, four are charted. The set size is
+constant, the three counts repeat the percentages (count = pct * n / 100), the
+two text fields repeat the config and the step, the length in characters and
+the mean reward repeat or mix charts that are already there, and the time is
+charted once for the whole round. These tests pin the four, the one total, and
+that the set size is kept once, in the run config.
 """
 
 import sys
@@ -25,12 +27,11 @@ def _eval_result() -> dict:
     }
 
 
-def test_eval_charts_are_the_seven_fields_that_vary():
+def test_eval_charts_are_the_four_fields_that_carry_their_own_information():
     charted = vlog.eval_metrics_for_wandb("math500", _eval_result())
     assert set(charted) == {
         "eval/math500/accuracy_pct", "eval/math500/format_rate_pct", "eval/math500/cap_rate_pct",
-        "eval/math500/avg_reward", "eval/math500/avg_length_tokens", "eval/math500/avg_length_chars",
-        "eval/math500/eval_time_s",
+        "eval/math500/avg_length_tokens",
     }
     assert charted["eval/math500/accuracy_pct"] == 71.8
 
@@ -69,11 +70,22 @@ def fake_wandb(monkeypatch):
     return fake
 
 
-def test_log_eval_metrics_charts_seven_fields_at_the_step(fake_wandb):
+def test_log_eval_metrics_charts_four_fields_at_the_step(fake_wandb):
     vlog.log_eval_metrics("math500", _eval_result(), step=100)
     (metrics, step), = fake_wandb.logged
     assert step == 100
-    assert len(metrics) == 7 and "eval/math500/n" not in metrics
+    assert len(metrics) == 4 and "eval/math500/n" not in metrics
+
+
+def test_the_time_of_an_eval_round_is_one_chart(fake_wandb):
+    per_set = [dict(_eval_result(), eval_time_s=t) for t in (40.5, 25.0, 110.0)]
+    vlog.log_eval_time_total(per_set, step=100)
+    assert fake_wandb.logged == [({"eval/eval_time_s": 175.5}, 100)]
+
+
+def test_log_eval_time_total_is_silent_off_the_main_rank(fake_wandb):
+    vlog.log_eval_time_total([_eval_result()], step=0, is_main=False)
+    assert fake_wandb.logged == []
 
 
 def test_log_eval_metrics_keeps_the_set_size_in_the_run_config(fake_wandb):

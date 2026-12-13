@@ -39,7 +39,10 @@ from vivace.rollout.vllm_worker import VLLMRolloutWorker
 from vivace.rewards import extract_answer
 from vivace.eval.runner import evaluate_model, compare_metrics, sample_evaluate
 from vivace.utils.stats import TrainingStats
-from vivace.utils.logging import ConsoleLogger, init_wandb, log_metrics, log_eval_metrics, finish_wandb
+from vivace.utils.logging import (
+    ConsoleLogger, init_wandb, log_metrics, log_eval_metrics, log_eval_time_total,
+    step_metrics_for_wandb, finish_wandb,
+)
 from vivace.utils.perf import Timer, throughput
 from vivace.utils.profiling import ProfilingConfig, create_profiler, export_and_summarize
 from vivace.utils.weight_sync import fill_merged_buffers, sender_broadcast_loop
@@ -608,11 +611,6 @@ class Trainer:
                 self.optimizer, T_max=post_warmup, eta_min=eta_min))
         self.scheduler = torch.optim.lr_scheduler.SequentialLR(
             self.optimizer, schedulers=scheds, milestones=milestones)
-
-        # EMA of per-step KL(policy ∥ reference) — smooths the noisy batch-level
-        # `kl` so the cumulative-drift trend is visible. alpha=0.05 → ~14-step
-        # half-life. Logged as `kl_to_ref_ema`.
-        self.kl_to_ref_ema: float | None = None
 
         # --- Stats + logging ---
         # Label includes key config differences for comparison plots
@@ -1395,6 +1393,7 @@ class Trainer:
                     f"({backend}, {m.get('eval_time_s', 0):.1f}s)"
                 )
                 log_eval_metrics(env_name, m, step=0)
+            log_eval_time_total((m for m, _, _ in baseline_results.values()), step=0)
             self.stats.eval_steps.append(0)
             self.stats.eval_accuracy.append(baseline_metrics["accuracy_pct"])
             self.stats.eval_format_rate.append(baseline_metrics["format_rate_pct"])
@@ -1577,68 +1576,14 @@ class Trainer:
                         )
                         torch.cuda.reset_peak_memory_stats()
                     print("    " + " ".join(aux))
-                    # Core metrics (flat — wandb top level)
-                    core_metrics = {
-                        "loss": metrics["loss"],
-                        "reward": metrics["reward"],
-                        "clip_frac": metrics["clip_frac"],
-                        "grad_norm": metrics["grad_norm"],
-                        "entropy": metrics["entropy"],
-                        "format_rate": metrics["format_rate"],
-                    }
-                    # KL is only MEASURED when a ref forward runs (kl_coef != 0).
-                    # Omit it otherwise — a flat 0 on a dashboard reads as "no
-                    # drift" when it means "not measured".
-                    if self.cfg.rl.kl_coef != 0.0:
-                        cur_kl = metrics["kl"]
-                        if self.kl_to_ref_ema is None:
-                            self.kl_to_ref_ema = cur_kl
-                        else:
-                            self.kl_to_ref_ema = 0.95 * self.kl_to_ref_ema + 0.05 * cur_kl
-                        core_metrics["kl"] = cur_kl
-                        core_metrics["kl_to_ref_ema"] = self.kl_to_ref_ema
-                    log_metrics(core_metrics, step)
-                    # GSPO sequence-ratio percentiles (only present for loss_type=gspo)
-                    if "seq_ratio_p50" in metrics:
-                        log_metrics({
-                            "gspo/seq_ratio_p50": metrics["seq_ratio_p50"],
-                            "gspo/seq_ratio_p99": metrics["seq_ratio_p99"],
-                        }, step)
-                    # Length distribution (grouped in wandb)
-                    log_metrics({
-                        "length/mean": metrics["length_mean"],
-                        "length/std": metrics["length_std"],
-                        "length/max": metrics["length_max"],
-                        "length/min": metrics["length_min"],
-                        "length/cap_rate": perf["cap_rate"],
-                    }, step)
-                    # Reward distribution
-                    log_metrics({
-                        "reward_dist/std": metrics["reward_std"],
-                        "reward_dist/max": metrics["reward_max"],
-                        "reward_dist/min": metrics["reward_min"],
-                        "reward_dist/advantage_std": metrics["advantage_std"],
-                    }, step)
-                    # Per-component reward means (empty for envs without breakdown)
-                    if self._last_reward_components:
-                        log_metrics({f"reward_components/{name}": v
-                                     for name, v in self._last_reward_components.items()}, step)
-                    # Adaptive sampling (only when enabled)
-                    if self.cfg.rl.adaptive_sampling:
-                        log_metrics({
-                            "sampling/alive_rate": perf["alive_rate"],
-                            "sampling/spread_mean": perf["spread_mean"],
-                            "sampling/spread_max": perf["spread_max"],
-                        }, step)
-                    # Performance
-                    log_metrics({
-                        "perf/rollout_time": rollout_t.dt,
-                        "perf/train_time": train_t.dt,
-                        "perf/step_time": step_t.dt,
-                        "perf/tokens_per_sec": perf_info["tokens_per_sec"],
-                        "perf/samples_per_sec": perf_info["samples_per_sec"],
-                        "perf/lr": cur_lr,
-                    }, step)
+                    log_metrics(step_metrics_for_wandb(
+                        metrics, perf,
+                        rollout_time=rollout_t.dt, train_time=train_t.dt, step_time=step_t.dt,
+                        tokens_per_sec=perf_info["tokens_per_sec"], lr=cur_lr,
+                        kl_measured=self.cfg.rl.kl_coef != 0.0,
+                        adaptive_sampling=self.cfg.rl.adaptive_sampling,
+                        reward_components=self._last_reward_components,
+                    ), step)
 
             # --- Periodic eval (out of is_main_process: all ranks must enter
             # _run_eval to participate in its all_reduce). vLLM is awake here
@@ -1657,6 +1602,7 @@ class Trainer:
                             f"({m.get('eval_time_s', 0):.1f}s)"
                         )
                         log_eval_metrics(env_name, m, step)
+                    log_eval_time_total((m for m, _, _ in eval_results.values()), step)
                     self.stats.eval_steps.append(step)
                     self.stats.eval_accuracy.append(primary_metrics["accuracy_pct"])
                     self.stats.eval_format_rate.append(primary_metrics["format_rate_pct"])
@@ -1704,6 +1650,7 @@ class Trainer:
                     f"({m.get('eval_time_s', 0):.1f}s)"
                 )
                 log_eval_metrics(env_name, m, step=self.cfg.num_steps)
+            log_eval_time_total((m for m, _, _ in final_results.values()), step=self.cfg.num_steps)
             # One Before/After table per eval env so a multi-env run shows the
             # full picture, not just the primary's delta.
             for env_name, (final_metrics_env, _, _) in final_results.items():
