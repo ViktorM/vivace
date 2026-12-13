@@ -113,6 +113,11 @@ class RLConfig:
     oversample_factor: float = 2.0
     reward_threshold: float = 1.8  # unread
     min_reward_spread: float = 0.5 # alive_rate metric only; the filter keeps the top-B groups by spread
+    # Which sampled prompts compete for a training slot (adaptive_sampling only):
+    #   "micro_batch": the top-B of each micro-batch's ceil(oversample_factor * B) prompts.
+    #                  At batch_size 1 and oversample 2.0 that is the better prompt of each pair.
+    #   "step":        the top B * grad_accum_steps of everything this rank sampled in the step.
+    selection_scope: str = "micro_batch"
 
     # --- Memory / numerics ---
     # Chunk entropy along the time axis in `compute_token_logprobs` to bound
@@ -180,6 +185,8 @@ def validate_rl_config(cfg: RLConfig) -> None:
         raise ValueError(f"unknown loss_type {cfg.loss_type!r}")
     if cfg.adv_type not in {"grpo", "dr_grpo", "rloo"}:
         raise ValueError(f"unknown adv_type {cfg.adv_type!r}")
+    if cfg.selection_scope not in {"micro_batch", "step"}:
+        raise ValueError(f"unknown selection_scope {cfg.selection_scope!r}; use 'micro_batch' or 'step'")
 
 
 # --- Preset factories — unused; values predate the v1 recipes ---
