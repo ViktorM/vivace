@@ -50,7 +50,7 @@ class RLConfig:
 
     # --- Algorithm switches ---
     loss_type: str = "grpo"   # grpo | dr_grpo | dapo | gspo | cispo | rloo (dg | dg_cispo: stubs)
-    adv_type: str = "grpo"    # grpo (z-scored) | dr_grpo (no std) | rloo (leave-one-out)
+    adv_type: str = "grpo"    # grpo (z-scored) | dr_grpo (no std) | rloo (leave-one-out) | maxrl (divided by the group mean)
 
     # --- Training ---
     steps: int = 100               # unread; the trainer runs TrainerConfig.num_steps
@@ -178,7 +178,7 @@ def validate_rl_config(cfg: RLConfig) -> None:
     # Fail here, not after model load + vLLM boot + baseline eval.
     if cfg.loss_type not in {"grpo", "dr_grpo", "dapo", "gspo", "cispo", "rloo", "dg", "dg_cispo"}:
         raise ValueError(f"unknown loss_type {cfg.loss_type!r}")
-    if cfg.adv_type not in {"grpo", "dr_grpo", "rloo"}:
+    if cfg.adv_type not in {"grpo", "dr_grpo", "rloo", "maxrl"}:
         raise ValueError(f"unknown adv_type {cfg.adv_type!r}")
 
 
