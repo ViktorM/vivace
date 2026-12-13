@@ -67,6 +67,33 @@ def build_response_mask(
     return ((pos >= start) & (pos < start + resp_lens)).float()
 
 
+def trim_shared_padding(
+    full_ids: torch.Tensor,
+    prompt_len: int,
+    response_lengths: torch.Tensor,
+    pad_token_id: int,
+) -> tuple[torch.Tensor, int]:
+    """Cut the columns of a micro-batch that are padding in every row.
+
+    `full_ids` is [left pad | prompt | response | right pad]. Returns the
+    narrower `full_ids` and its prompt length. On the left it cuts the leading
+    pad columns that every row shares; on the right, everything past the
+    longest response.
+
+    A rollout pads prompts to the longest prompt of the whole step and
+    responses to the longest response sampled for the micro-batch, including
+    the prompts the top-B filter then drops, so the rows that are kept are
+    usually narrower than the tensor. `compute_token_logprobs` already masks
+    these columns out of attention and counts positions from each row's first
+    real token, and the loss mask is zero on them: cutting them leaves the
+    loss as it was and saves the forward and backward passes over them.
+    """
+    lead = int((full_ids[:, :prompt_len] == pad_token_id).long().cumprod(dim=1).sum(dim=1).min())
+    lead = max(min(lead, prompt_len - 1), 0)    # build_response_mask needs prompt_len >= 1
+    end = prompt_len + int(response_lengths.max())
+    return full_ids[:, lead:end].contiguous(), prompt_len - lead
+
+
 # =============================================================================
 # 1. ADVANTAGES — 3-way dispatch on cfg.adv_type
 # =============================================================================
