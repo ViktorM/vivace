@@ -42,6 +42,58 @@ speed at H100 price, with EU-only footprint and eviction risk. Park as
 **Skip:** Lambda (reservations-only for clusters), Together (8-GPU minimum kills
 single-H100 iteration), the cs336 list's other reserved-only options.
 
+## Hyperbolic: 8× H200 and 8× B200 nodes (added 2026-12-14)
+
+[Hyperbolic](https://app.hyperbolic.ai/) rents single cards and full 8-card
+nodes on demand, and its console showed spare H200 and B200 nodes in
+mid-December 2026. It is the next candidate for the larger-scale runs: the
+1-2-4-8 scaling curve of Phase 2 and the 8-GPU runs. The decision above is
+unchanged until a run there has been made.
+
+From its public pages, read 2026-12-14. Prices are "starting from" and are
+refreshed weekly by the provider; the console has the price of the hour.
+
+| | H200 141 GB | B200 192 GB |
+|---|---|---|
+| Card-hour, from | $3.99 | $5.99 |
+| 8-card node-hour, from | $31.92 | $47.92 |
+| Node shapes listed | 1× and 8× | 8× |
+| Regions listing 8× nodes | us-southeast-2, us-southeast-4, jp-east-2 (RoCE); us-east-1 (Ethernet) | eu-west-6 (RoCE) |
+| bf16 peak of the node (vendor figures, dense) | 7.9 PFLOP/s | 18.0 PFLOP/s |
+| Memory bandwidth per card | 4.8 TB/s | 8 TB/s |
+| Dollars per PFLOP-hour at peak | 4.03 | 2.66 |
+
+- **Billing:** by the hour, no minimum term; the account is funded by card
+  (from $5). Reserved terms under a year exist; no reserved price is published.
+- **Machines:** VMs with root SSH, Ubuntu with NVIDIA drivers and Docker
+  preinstalled, a REST API to launch them. Persistent volumes exist in some
+  regions only, so check the region before relying on `/workspace` surviving a
+  stop.
+- **Not on the public pages:** CPU cores, RAM and local disk of a node, and
+  current stock. The console shows sold-out shapes and changes hour to hour.
+
+### H200 or B200
+
+The B200 node costs 1.5 times the H200 node per hour. A run is cheaper on
+B200 only if B200 finishes it more than 1.5 times faster.
+
+- **On paper it does:** 2.3 times the bf16 arithmetic of an H200, which bounds
+  training, and 1.7 times the memory bandwidth, which bounds sampling.
+- **Measured, it has not yet:** the only B200 runs so far (2× B200, May 2026,
+  Qwen2.5-1.5B, before flash-attn was built for that card) did 1.0 to 1.4
+  times the model arithmetic per card of that month's H100 runs, at 3 % of the
+  card's peak. Below 1.5 times, the same run costs more on B200.
+- **What B200 adds besides speed:** 192 GB a card, enough for a 32B model with
+  the sampler and the trainer on one card; an H200 has no room for that.
+- **What B200 needs:** the CUDA 13 `devel` image of Phase 1 (sm_100 kernels
+  are compiled at first model load).
+
+So the choice is a measurement, not an estimate: the same recipe (model, batch,
+token budget, seed) for one hour on one node of each kind, about $80 plus
+set-up time, compared in dollars per million trained responses. Until that
+number exists, H200 is the default for runs that must finish and B200 the
+node to bring up beside it.
+
 ## Per-axis comparison (Modal vs Runpod)
 
 ### Pricing by GPU type and count
@@ -60,6 +112,8 @@ where available. Numbers from public pricing pages as of 2026-05-13; verify befo
 | **B200 192GB (Runpod)** | ~$5.99 | ~$11.98 | ~$23.96 | ~$47.92 | sales-only |
 | **B200 192GB (Modal)** | $6.25 | $12.50 | $25.00 | $50.00 | `@clustered` beta |
 | **B200 preemptible (Nebius)** | $3.05 | $6.10 | $12.20 | $24.40 | — |
+| **H200 141GB (Hyperbolic, 2026-12-14)** | from $3.99 | — | — | from $31.92 | — |
+| **B200 192GB (Hyperbolic, 2026-12-14)** | — | — | — | from $47.92 | — |
 | **RTX PRO 6000 96GB Blackwell** | not on Runpod yet; some smaller clouds list ~$1.50–2.00/hr (verify, 2025–26 release) | | | | |
 
 **Choosing GPU type for vivace workloads:**
@@ -217,3 +271,6 @@ disagg counterpart at 64 traj/step.
 - [Runpod pricing](https://www.runpod.io/pricing), [Runpod Instant Clusters docs](https://docs.runpod.io/instant-clusters)
 - Nebius B200 preemptible pricing (per cs336 list, $3.05/hr)
 - Lambda Labs / Together listed but not recommended for current phase
+- Hyperbolic, read 2026-12-14: [GPU prices](https://www.hyperbolic.ai/marketplace),
+  [on-demand overview and region table](https://hyperbolic.ai/docs/on-demand/overview.md),
+  [console](https://app.hyperbolic.ai/)
