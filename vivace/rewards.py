@@ -95,6 +95,22 @@ def correctness_reward(
     ]
 
 
+_BLOCK_RE = re.compile(r"<(think|answer)>(.*?)</\1>", re.DOTALL)
+_PLACEHOLDERS = ("...", "\u2026")
+
+
+def copies_placeholder(text: str) -> bool:
+    """True when a think or answer block holds nothing but the prompt's own placeholder.
+
+    The system prompt shows the format as `<think>\n...\n</think>\n<answer>\n...\n</answer>`.
+    Copying that back is not following the format: a 15-token response would earn every
+    format component, and a weak model settles there (Qwen2.5-0.5B and Qwen3-0.6B on GSM8K,
+    13 Dec 2026: reward 1.0 on all 64 responses of a step, so no gradient). Dots inside
+    real text ("1 + 2 + ... + 10") are not the placeholder.
+    """
+    return any(m.group(2).strip() in _PLACEHOLDERS for m in _BLOCK_RE.finditer(text))
+
+
 def int_format_reward(
     responses: list[str], cfg: RewardConfig = DEFAULT_REWARD_CONFIG
 ) -> list[float]:
@@ -114,7 +130,8 @@ def strict_format_reward(
     The trailing newline is optional: generation ends at EOS, so it is usually absent."""
     pat = r"^<think>\n.*?\n</think>\n<answer>\n.*?\n</answer>\n?$"
     return [
-        cfg.strict_format_bonus if re.match(pat, r, re.DOTALL) else 0.0 for r in responses
+        cfg.strict_format_bonus if re.match(pat, r, re.DOTALL) and not copies_placeholder(r) else 0.0
+        for r in responses
     ]
 
 
@@ -124,7 +141,8 @@ def soft_format_reward(
     """Bonus for any well-formed think+answer pair (whitespace tolerant)."""
     pat = r"<think>.*?</think>\s*<answer>.*?</answer>"
     return [
-        cfg.soft_format_bonus if re.search(pat, r, re.DOTALL) else 0.0 for r in responses
+        cfg.soft_format_bonus if re.search(pat, r, re.DOTALL) and not copies_placeholder(r) else 0.0
+        for r in responses
     ]
 
 
@@ -137,6 +155,8 @@ def xmlcount_reward(
     per_tag = cfg.xmlcount_max / 4.0
 
     def _score(t: str) -> float:
+        if copies_placeholder(t):
+            return 0.0
         s = 0.0
         if t.count("<think>\n") == 1:
             s += per_tag

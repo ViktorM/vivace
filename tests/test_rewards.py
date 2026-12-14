@@ -239,3 +239,46 @@ def test_math_correct_on_competition_answer_shapes():
     assert not _math_correct("2^{99}", "633825300114114700748351602689")
     assert _math_correct("74^\\circ", "74")
     assert _math_correct("\\frac{\\sqrt{1740}}{3}", "\\frac{2\\sqrt{435}}{3}")
+
+
+# ---------------------------------------------------------------- the prompt's own placeholder
+# The system prompt shows the format as "<think>\n...\n</think>\n<answer>\n...\n</answer>". On 13 Dec 2026 two small models
+# (Qwen2.5-0.5B, Qwen3-0.6B) on GSM8K collapsed onto copying that template: 15 tokens, reward 1.0 on every response, no gradient.
+
+TEMPLATE = "<think>\n...\n</think>\n<answer>\n...\n</answer>"
+REAL = "<think>\n3 + 4 = 7\n</think>\n<answer>\n7\n</answer>"
+
+
+def test_the_prompts_template_copied_back_earns_nothing():
+    from vivace.envs.gsm8k import SYSTEM_PROMPT
+    assert TEMPLATE in SYSTEM_PROMPT                                           # the test follows the prompt if it changes
+    for batch in (gsm8k_reward_batch, math_reward_batch):
+        total, parts = batch([TEMPLATE, TEMPLATE + "\n"], ["7", "7"], return_components=True)
+        assert total == [0.0, 0.0]
+        assert all(v == [0.0, 0.0] for v in parts.values()), parts
+
+
+def test_a_placeholder_in_either_block_earns_no_format_reward():
+    from vivace.rewards import soft_format_reward, strict_format_reward, xmlcount_reward
+    think_only = "<think>\n...\n</think>\n<answer>\n7\n</answer>"              # no reasoning, a guessed number
+    answer_only = "<think>\n3 + 4 = 7\n</think>\n<answer>\n...\n</answer>"
+    one_char = "<think>\n…\n</think>\n<answer>\n7\n</answer>"              # the single-character ellipsis
+    for fn in (strict_format_reward, soft_format_reward, xmlcount_reward):
+        assert fn([think_only, answer_only, one_char]) == [0.0, 0.0, 0.0], fn.__name__
+
+
+def test_a_right_answer_after_a_placeholder_think_block_still_scores_as_right():
+    total, parts = gsm8k_reward_batch(["<think>\n...\n</think>\n<answer>\n7\n</answer>"], ["7"], return_components=True)
+    assert parts["correct"] == [2.0] and parts["int"] == [0.25]                # correctness is not a format reward
+    assert total == [2.25]
+
+
+def test_real_blocks_keep_the_full_format_reward():
+    from vivace.rewards import soft_format_reward, strict_format_reward, xmlcount_reward
+    dots_inside = "<think>\n1 + 2 + ... + 10 = 55\n</think>\n<answer>\n55\n</answer>"   # dots within real text are not the placeholder
+    for resp in (REAL, dots_inside):
+        assert strict_format_reward([resp]) == [0.5]
+        assert soft_format_reward([resp]) == [0.25]
+        assert xmlcount_reward([resp]) == [0.25]
+    assert gsm8k_reward_batch([REAL], ["7"]) == [3.25]                         # 2.0 right + 0.25 integer + 1.0 format
+    assert math_reward_batch([REAL], ["7"]) == [3.0]
