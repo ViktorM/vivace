@@ -1,19 +1,36 @@
-"""Checks for the multi-turn (tool) rollout, written before the code.
+"""Tests for the rollout with several turns, in which the model calls a tool. Written before the code.
 
-The functions under test are stubs in `vivace/rollout/multiturn.py`. Until they
-are written every test here reports as xfailed and the suite stays green; a
-wrong implementation fails normally (only NotImplementedError and a missing
-function are excused). To see what is left, with tracebacks:
+What a rollout with several turns is
+------------------------------------
+The model writes until it asks for the tool. The result of the tool is put into the
+text, and the model writes on from there. One such stretch of writing is a turn.
 
-    pytest tests/test_multiturn.py --runxfail
+Who writes what
+---------------
+The functions under test are stubs in `vivace/rollout/multiturn.py`. Viktor writes them.
 
-No model, no GPU. `ScriptedWorker` stands in for `VLLMRolloutWorker` and stops
-the way vLLM 0.32 does (v1/engine/detokenizer.py): the returned token ids run
-through the token that completes the stop string, while the text is cut before
-the stop string, or just after it with include_stop_str_in_output. So the text
-of a turn is not the decoding of its ids (confirmed on Qwen2.5-0.5B, 30 Nov
-2026). `ToyTokenizer` merges characters across a turn boundary, as BPE
-vocabularies do.
+How the tests report
+--------------------
+- Until a function is written, its tests report as "xfailed", and the suite stays green.
+- A wrong implementation fails in the normal way. Only two errors are excused:
+  NotImplementedError and a missing function.
+- To see what is left, with tracebacks:
+
+      pytest tests/test_multiturn.py --runxfail
+
+What stands in for the model
+----------------------------
+The tests need no model and no GPU.
+
+- `ScriptedWorker` stands in for `VLLMRolloutWorker`. It ends a turn the way vLLM 0.32
+  does (v1/engine/detokenizer.py):
+    - The returned token ids run through the token that completes the stop string.
+    - The returned text is cut before the stop string, or just after it when
+      include_stop_str_in_output is set.
+  So the text of a turn is not what decoding its token ids gives. This was confirmed on
+  Qwen2.5-0.5B on 30 Nov 2026.
+- `ToyTokenizer` merges characters across the boundary between two turns, as BPE
+  vocabularies do.
 """
 
 import re
