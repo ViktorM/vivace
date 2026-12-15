@@ -1,7 +1,13 @@
-"""Specification of vivace.algos.group_selection.select_groups (adaptive sampling).
+"""What vivace.algos.group_selection.select_groups must return (adaptive sampling).
 
-Spread = max minus min reward of a prompt's G responses. "Dead" = spread 0: every
-response got the same reward, so every advantage is 0.
+Two words used in the test names:
+
+spread   the highest minus the lowest reward among the G answers to one problem
+         (a "prompt" in the code).
+dead     a problem with spread 0. Every answer got the same reward, so every
+         advantage is 0 and training on the problem teaches nothing.
+
+SPREAD below holds eight sampled problems. With scope_size=2 they compete in pairs.
 """
 import pytest
 import torch

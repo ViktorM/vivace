@@ -113,10 +113,13 @@ class RLConfig:
     oversample_factor: float = 2.0
     reward_threshold: float = 1.8  # unread
     min_reward_spread: float = 0.5 # alive_rate metric only; the filter keeps the top-B groups by spread
-    # Which sampled prompts compete for a training slot (adaptive_sampling only):
-    #   "micro_batch": the top-B of each micro-batch's ceil(oversample_factor * B) prompts.
-    #                  At batch_size 1 and oversample 2.0 that is the better prompt of each pair.
-    #   "step":        the top B * grad_accum_steps of everything this rank sampled in the step.
+    # Which sampled problems are compared with each other when a step chooses the ones
+    # to train on (used only with adaptive_sampling). B is batch_size.
+    #   "micro_batch": each micro-batch samples ceil(oversample_factor * B) problems and
+    #                  keeps its best B. With batch_size 1 and oversample_factor 2.0 that
+    #                  is the better problem of each pair.
+    #   "step":        all problems this rank sampled in the step are compared, and the
+    #                  best B * grad_accum_steps are kept.
     selection_scope: str = "micro_batch"
 
     # --- Memory / numerics ---
