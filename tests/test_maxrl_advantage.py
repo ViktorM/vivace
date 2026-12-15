@@ -1,22 +1,45 @@
-"""`adv_type: maxrl`, the advantage of Maximum Likelihood RL (Tajwar et al., arXiv 2602.02710).
+"""What `adv_type: maxrl` must compute: the advantage of Maximum Likelihood RL (MaxRL).
 
-The branch in `compute_advantages` is Viktor's to write; until it exists every test but the settings test fails
-with "unknown adv_type 'maxrl'".
+Paper: Tajwar et al., arXiv 2602.02710.
 
-The idea. With a right-or-wrong reward, plain policy gradient raises the pass rate p of a prompt. Maximum
-likelihood raises log p, whose gradient is (1/p) * grad p: a prompt the model rarely solves counts 1/p times
-more. MaxRL estimates that from the N responses of one group (Algorithm 1 of the paper):
+Who writes what
+---------------
+The `maxrl` branch in `compute_advantages` is Viktor's to write. Until it exists, every test here
+fails with "unknown adv_type 'maxrl'", except the test of the settings.
 
-    advantage_i = (r_i - mean(r)) / mean(r)        and 0 for a group with no right answer
+The idea
+--------
+Take a reward that is 1 for a right answer and 0 for a wrong one. Call p the pass rate of a problem:
+the share of right answers the model gives to it. In the code a problem is a "prompt", and its N
+answers are a "group" of `group_size` responses.
 
-So in a group with K right answers of N, a right answer gets (N - K) / K and a wrong one gets -1.
-GRPO divides the same difference by the group's standard deviation instead, RLOO by nothing.
-The estimate is unbiased for the objective cut off at order N - 1 (Theorem 5 of the paper): its weight on
-grad p is (1 - (1 - p)^(N - 1)) / p, which is 1 (plain policy gradient) at N = 2 and tends to 1/p as N grows.
+- Plain policy gradient raises p. Its gradient is grad p.
+- Maximum likelihood raises log p. Its gradient is (1/p) * grad p. So a problem the model rarely
+  solves counts 1/p times more.
 
-Spec for the branch, with the epsilon the config already has (my proposal where the paper is silent):
-    mean = rewards of the group, averaged;  advantage = (r - mean) / (mean + cfg.adv_eps)
-    a negative reward is refused with a ValueError: the division needs rewards >= 0
+MaxRL estimates the second gradient from the N answers to one problem (Algorithm 1 of the paper):
+
+    advantage_i = (r_i - mean(r)) / mean(r)        and 0 when no answer is right
+
+Example: when K of the N answers are right, a right answer gets (N - K) / K and a wrong one gets -1.
+
+How it compares with the advantages the repo already has: they start from the same difference
+r_i - mean(r). GRPO divides it by the standard deviation of the group's rewards. RLOO does not
+divide it. MaxRL divides it by the mean.
+
+How exact the estimate is (Theorem 5 of the paper): it is unbiased for the objective cut off at
+order N - 1. Its weight on grad p is (1 - (1 - p)^(N - 1)) / p. At N = 2 that weight is 1, which is
+plain policy gradient. As N grows it tends to 1/p.
+
+What the branch must do
+-----------------------
+The paper does not say how to divide when the mean is 0. My proposal is to use the epsilon the
+config already has:
+
+    mean      = the mean reward of the group
+    advantage = (r - mean) / (mean + cfg.adv_eps)
+
+A negative reward is refused with a ValueError, because the division needs rewards >= 0.
 """
 from math import comb
 
