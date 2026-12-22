@@ -14,6 +14,7 @@ Entry points: `gsm8k_reward_batch` (five components) and `math_reward_batch`
 
 from __future__ import annotations
 
+import atexit
 import ctypes
 import math
 import os
@@ -348,11 +349,18 @@ def warm_verify_pool() -> None:
         _VERIFY_POOL.submit(_warm_worker).result()
 
 
+@atexit.register  # after a Ctrl-C while they start, Python would wait for them
+def _kill_workers() -> None:
+    """Also one that hangs."""
+    if _VERIFY_POOL is not None:
+        for worker in list(_VERIFY_POOL._processes.values()):
+            worker.kill()
+
+
 def _restart_verify_pool() -> None:
-    """Kill the workers, also one that hangs, and take new ones."""
+    """Kill the workers and take new ones."""
     global _VERIFY_POOL
-    for worker in list(_VERIFY_POOL._processes.values()):
-        worker.kill()
+    _kill_workers()
     _VERIFY_POOL = _make_pool()
 
 

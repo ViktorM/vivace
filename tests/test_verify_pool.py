@@ -72,7 +72,8 @@ def test_workers_that_die_between_two_calls_cost_no_reward(monkeypatch):
 
 
 A_RUN = r"""
-import signal, time
+import os, signal, time
+from concurrent.futures import ProcessPoolExecutor
 import math_verify                      # the workers are copies: they need not load it again
 import vivace.rewards as rewards
 
@@ -91,6 +92,21 @@ rewards.math_correct_batch([HALF] * 20, [HALF] * 20)
 """
 
 
+STOPS_WHILE_THEY_START = """
+start_one = ProcessPoolExecutor._spawn_process
+
+def start_and_stop(pool):
+    start_one(pool)
+    if len(pool._processes) == 3:
+        time.sleep(0.2)                 # now this worker ignores Ctrl-C, as it should
+        os.killpg(0, signal.SIGINT)
+
+ProcessPoolExecutor._spawn_process = start_and_stop
+rewards._VERIFY_POOL = None
+rewards.warm_verify_pool()
+"""
+
+
 def ctrl_c(run):
     """In a terminal it reaches the run and its workers."""
     os.killpg(run.pid, signal.SIGINT)
@@ -101,9 +117,8 @@ def killed(run):
     run.kill()
 
 
-@pytest.mark.parametrize("doing", [TRAINS, CHECKS], ids=["trains", "checks"])
-@pytest.mark.parametrize("stop", [ctrl_c, killed])
-def test_the_workers_end_with_the_run(doing, stop):
+def errors_until_all_have_ended(doing, stop=None):
+    """Start a run with workers of its own and stop it. Fails when one of them is still there."""
     run = subprocess.Popen(
         [sys.executable, "-c", A_RUN + doing],
         cwd=REPO,
@@ -114,10 +129,11 @@ def test_the_workers_end_with_the_run(doing, stop):
     )
     try:
         assert run.stdout.readline() == "ready\n"
-        time.sleep(0.5)
-        stop(run)
+        if stop:
+            time.sleep(0.5)
+            stop(run)
         # The workers hold the same pipes, so this returns when the last of them has ended.
-        _, errors = run.communicate(timeout=15)
+        return run.communicate(timeout=15)[1]
     except subprocess.TimeoutExpired:
         pytest.fail("a process of the run is still there after 15 s")
     finally:
@@ -125,4 +141,15 @@ def test_the_workers_end_with_the_run(doing, stop):
             os.killpg(run.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass  # the usual case: everything has ended by itself
+
+
+@pytest.mark.parametrize("doing", [TRAINS, CHECKS], ids=["trains", "checks"])
+@pytest.mark.parametrize("stop", [ctrl_c, killed])
+def test_the_workers_end_with_the_run(doing, stop):
+    errors = errors_until_all_have_ended(doing, stop)
     assert errors.count("Traceback") <= 1, f"the workers print errors too:\n{errors}"
+
+
+def test_ctrl_c_while_the_workers_start_ends_the_run():
+    """At its end Python waits for every process that has started, and these wait for work."""
+    assert "KeyboardInterrupt" in errors_until_all_have_ended(STOPS_WHILE_THEY_START)
