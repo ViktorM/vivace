@@ -22,6 +22,7 @@ import queue
 import sys
 import time
 import types
+import weakref
 from importlib.machinery import ModuleSpec
 
 import numpy as np
@@ -115,12 +116,25 @@ def init_gloo(*args, **kwargs):
     init_process_group("gloo", init_method=f"file://{out}/store", rank=rank, world_size=world_size)
 
 
+ddp_models = []  # weak references: they do not keep a model
+
+
 class CpuDDP(torch.nn.parallel.DistributedDataParallel):
     def __init__(self, model, device_ids=None, **kwargs):
         super().__init__(model, **kwargs)
+        ddp_models.append(weakref.ref(self))
+
+
+destroy_process_group = dist.destroy_process_group
+
+
+def close_the_group():
+    seen.ddp_models_at_the_end = sum(model() is not None for model in ddp_models)
+    destroy_process_group()
 
 
 dist.init_process_group = init_gloo
+dist.destroy_process_group = close_the_group
 torch.nn.parallel.DistributedDataParallel = CpuDDP
 
 import vivace.rollout.vllm_worker  # noqa: E402  (these import what was replaced above)

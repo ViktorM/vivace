@@ -1716,4 +1716,7 @@ class Trainer:
             self.rollout_worker = None
 
         if dist.is_initialized():
+            # The model first. If DDP is the last to hold the group, torch 2.13 can hang on the CPU:
+            # the thread that ends the group waits for a worker, and the worker for the GIL.
+            del self.model, self.compiled_model
             dist.destroy_process_group()

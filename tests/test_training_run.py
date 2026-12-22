@@ -169,6 +169,12 @@ def over_all_gpus(steps, key):
     return [value for step in steps for value in step[key]]
 
 
+def test_the_ddp_model_is_gone_when_the_process_group_closes(run):
+    """Otherwise a process can hang at the end of its run. `Trainer.train` says why."""
+    if len(run.ranks) > 1:
+        assert [r.ddp_models_at_the_end for r in run.ranks] == [0, 0]
+
+
 def test_only_one_gpu_writes_charts(run):
     assert run.ranks[0].wandb
     assert not any(r.wandb for r in run.ranks[1:])

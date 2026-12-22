@@ -13,7 +13,7 @@ def run_on_cpu(command, folder, n_processes=1, seconds=180, **more_env):
     """Runs `python <command>`. With several processes, each one gets its rank as torchrun gives it.
 
     If a process fails or takes too long, the assertion shows the last lines of all of them.
-    The limit is generous: a run of these tests needs 8 seconds, and up to 45 on a very busy machine.
+    The limit is generous: a run needs 8 seconds, and up to 45 on a very busy machine.
     """
     env = {k: v for k, v in os.environ.items() if k not in FROM_THE_SHELL}
     env.update(
