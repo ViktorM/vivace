@@ -170,8 +170,8 @@ class TrainerConfig:
     # wandb group = aggregation bucket: set once in the YAML, vary --seed and
     # --run-dir per launch, and the seeds plot grouped in the UI.
     wandb_group: str | None = None
-    log_interval: int = 1
-    eval_interval: int = 50
+    log_interval: int = 1           # print and log every N steps; 0 = never
+    eval_interval: int = 50         # score every N steps; 0 = only before and after training
     checkpoint_interval: int = 100  # inert stub; only final_model is saved
     run_dir: str = "runs/default"
 
@@ -200,6 +200,11 @@ class TrainerConfig:
 
     # ----- misc -----
     seed: int = 42
+
+
+def interval_due(step: int, every: int | None) -> bool:
+    """Whether a thing that happens every `every` steps happens at this one. 0 or null: never."""
+    return bool(every) and step % every == 0
 
 
 def _set_seed(seed: int):
@@ -1564,7 +1569,7 @@ class Trainer:
             }
 
             if is_main_process():
-                if step % self.cfg.log_interval == 0:
+                if interval_due(step, self.cfg.log_interval):
                     self.console.log(step, perf=perf_info, **metrics)
                     aux = [f"capped={perf['cap_rate']:.1%}"]
                     if self.cfg.rl.adaptive_sampling:
@@ -1597,7 +1602,7 @@ class Trainer:
             # --- Periodic eval (out of is_main_process: all ranks must enter
             # _run_eval to participate in its all_reduce). vLLM is awake here
             # (post-train wake) and holds the freshly synced weights. ---
-            if step > 0 and step % self.cfg.eval_interval == 0:
+            if step > 0 and interval_due(step, self.cfg.eval_interval):
                 eval_results = self._run_eval_all(f"step_{step:04d}")
                 if is_main_process():
                     primary_metrics = eval_results[self.eval_envs[0][0]][0]
