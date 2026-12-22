@@ -89,8 +89,9 @@ This gives two groups of 3 runs. Each group shows as one mean line with a varian
 `gsm8k/dapo_0.5b_colo.yaml` is not in this loop: it is shaped for a single GPU, for the README quickstart.
 Launch it with plain `python`, or set its GPU lists to `[0, 1]` for torchrun.
 
-For one-off overrides without editing the YAML, the equivalent environment variables also work: `WANDB_NAME`,
-`WANDB_TAGS=tag1,tag2` and `WANDB_NOTES="..."`. CLI flags are easier when you want them in your shell history.
+For one-off overrides without editing the YAML, two environment variables also work: `WANDB_TAGS=tag1,tag2` and
+`WANDB_NOTES="..."`. `WANDB_NAME` does not, because vivace always gives the run a name: use `--wandb-run-name`.
+CLI flags are easier when you want them in your shell history.
 
 ## Choose the weight sync method
 

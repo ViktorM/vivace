@@ -15,12 +15,12 @@ Contents:
 
 ## SFT warmup
 
-SFT (supervised fine-tuning) warmup is an optional pass before RL. Only stubs exist, because GSM8K with Qwen
+SFT (supervised fine-tuning) warmup is an optional pass before RL. It is not finished, because GSM8K with Qwen
 instruct models never needed it. Implement it when an env genuinely benefits from cold-start SFT.
 
-The stubs are:
+`build_sft_data` in `vivace/algos/sft.py` works: it makes pairs of prompt and target. These are still stubs:
 
-- `vivace/algos/sft.py` with `build_sft_data`, `encode_sft_batch`, `sft_loss` and `sft_train_loop`.
+- `encode_sft_batch`, `sft_loss` and `sft_train_loop` in `vivace/algos/sft.py`.
 - `vivace/train/trainer.py::Trainer.maybe_sft_warmup`, which currently does nothing.
 - `vivace/scripts/sft.py::main`, which raises NotImplementedError.
 
@@ -94,7 +94,9 @@ around 50–52% by step 100 and stays there for the remaining 400 steps. Most le
 - **Process Reward Models (PRM).** They reward each reasoning step, not only the correctness of the final
   answer. This is a strong signal for small models that struggle to produce coherent multi-step chains.
 - **A length penalty in the reward function.** It discourages rambling explicitly. The gains are small but
-  consistent, and it is cheap to add: modify `env.reward_fn` to subtract a coefficient × length.
+  consistent. GSM8K and MATH have one, and it is off by default. It lowers the reward of a response that comes close
+  to the length limit. Switch it on in the recipe, for example with
+  `env_kwargs: {reward_overrides: {overlong_penalty: 1.0, overlong_buffer_tokens: 64}}`.
 - **Learning-rate (LR) schedule experiments: done, all three negative.** `cfg.rl.eta_min_ratio` and
   `cfg.rl.lr_restart` are exposed. The tests used Qwen2.5-0.5B on GSM8K with DAPO-RLOO and LoRA-r16, for 500
   steps with the single seed 42. Each result gives the accuracy without and with the change.
@@ -118,11 +120,15 @@ around 50–52% by step 100 and stays there for the remaining 400 steps. Most le
 
 Two settings were tested, and each result fixed a default.
 
-- **`compile_model: true` stays off by default.** It was tested on 0.5B with DDP. A step is about 13% faster,
-  but variable T causes recompiles that cost about 6 minutes up front, so it breaks even at about 1500 steps.
-  Worse, it changes the training dynamics enough to invalidate algorithm comparisons: lengths are pinned at
-  the cap of 192, against a healthy 130 without compilation. Turn it on only for long production runs, in
-  second runs with a warm cache.
+- **`compile_model` is off by default. With the current versions, `true` saves time.** Measured in December 2026
+  with Qwen3-1.7B on MATH, one GPU and torch 2.13. The training part of a step takes about a quarter less time
+  (2.9 → about 2.2 s), a whole step 8 to 12% less. The first step takes 9 to 24 s longer, depending on what is
+  in the compile cache. A new shape of the batch can cost another 10 s once. So it pays off after about 30
+  steps. The scores do not differ: 60.1% on MATH-500 compiled and 60.0% not compiled, three runs each. (The
+  compiled runs also had gradient checkpointing off. That changes memory and time, not the numbers.)
+  - In May 2026 the answer was the opposite, on 0.5B with DDP and older versions. Recompiles cost about 6
+    minutes at the start, and the responses stayed at the cap of 192 tokens, against 130 without compilation.
+    If the lengths of a compiled run look strange, repeat it without compilation.
 - **`max_new_tokens: 192 → 256` on the colocated DDP DAPO config.** The cap rate is the share of responses
   that hit the token limit. The baseline cap rate is about 70% and drops to about 5% by step 100. Final
   accuracy is comparable (47–50% range, within noise). 256 is the new default for this config.
@@ -130,7 +136,7 @@ Two settings were tested, and each result fixed a default.
 ## CISPO algorithm changes
 
 Earlier runs documented a collapse around step-200. It is now traceable to two interacting issues, both fixed
-in the May 2026 commit. This section lists the five changes of that commit and the ablation behind the new
+in the May 2026 commit. This section lists the five decisions of that commit and the ablation behind the new
 default. IS stands for importance sampling.
 
 **1. Canonical CISPO is now the default (eq. 5 only).** The previous implementation always applied the
@@ -151,8 +157,9 @@ sequence length.
 mantissa precision, and summing thousands of log-probability differences in bf16 accumulates real error. All
 reductions now cast to fp32 before the sum and the division.
 
-**4. The default of `rl.kl_coef` went from 0.01 to 0.02.** The May 2026 sweep validated this value as the
-lowest stable anchor. Configs that already set `kl_coef: 0.01` explicitly keep it.
+**4. The default of `rl.kl_coef` stays at 0.02.** The May 2026 sweep validated this value as a stable anchor.
+It is not the lowest one: the v1 benchmark runs GSPO, DAPO and CISPO at 0.01, and the CISPO recipe in the
+README uses 0.005. Most configs set `kl_coef: 0.01` explicitly.
 
 **5. The `clip_frac` metric has a new meaning.** It now reports the tokens whose IS weight was clipped, not
 the tokens dropped by the mask (the mask is now opt-in). This matches the `clip_frac` of PPO.

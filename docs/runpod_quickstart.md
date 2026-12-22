@@ -99,8 +99,9 @@ container from an image URL.
 **Log Docker in to GHCR on your own machine:**
 
 ```bash
-# Save the PAT to your shell env so it's not in command history
-export GITHUB_PAT='ghp_xxxxxxxxxxxxxxxxxxxxxxxx'
+# Read the PAT into a variable, so it's not in command history. Run this line
+# alone, paste the ghp_... string (nothing is shown) and press Enter.
+read -rs GITHUB_PAT
 
 # Log Docker in. The username for `docker login` is case-sensitive
 # (matches your GitHub handle); the image-path uses lowercase only — keep
@@ -262,18 +263,19 @@ about the same. The saving is on smoke tests, debugging and idle time.
 **From the CLI** (after `runpodctl config`):
 
 ```bash
-runpodctl create pod \
+runpodctl pod create \
     --name vivace-2xa100 \
     --image ghcr.io/<your-github-username>/vivace:v0.1.0 \
-    --gpu-type "NVIDIA A100 80GB PCIe" --gpu-count 2 \
+    --gpu-id "NVIDIA A100-SXM4-80GB" --gpu-count 2 \
     --container-disk-in-gb 50 \
     --network-volume-id <volume-id-from-web> \
-    --env WANDB_API_KEY=$WANDB_API_KEY
+    --ports "22/tcp" \
+    --env "{\"WANDB_API_KEY\": \"$WANDB_API_KEY\"}"
 ```
 
-The GPU-type string for SXM in `runpodctl` is currently spelled
-`"NVIDIA A100-SXM4-80GB"`. Check the latest spelling with
-`runpodctl get gpu-types`.
+`runpodctl gpu list` prints the ids of all GPU types. These are the flags of
+December 2026. An older `runpodctl` has the command `create pod` with other
+flags, so update it first.
 
 ### Pod for real experiments: 2× H100 80GB SXM (~$5.98/hr)
 
@@ -281,7 +283,7 @@ Once the A100 validation passes, switch to H100 SXM for the actual research
 runs. Use the same template and change only the GPU type:
 
 - Web UI: filter by `H100 SXM` and `Secure Cloud`, and select 2× H100 80GB SXM.
-- CLI: `--gpu-type "NVIDIA H100 80GB HBM3" --gpu-count 2`.
+- CLI: `--gpu-id "NVIDIA H100 80GB HBM3" --gpu-count 2`.
 
 ### Pulling private images on Runpod
 
@@ -300,18 +302,21 @@ GHCR side, and there are no credentials to manage afterwards.
 ## Connect and run
 
 Once the pod shows "Running", copy its SSH command from the web UI
-(**Connect**, then "SSH over exposed port"). It looks like this:
+(**Connect**, then "SSH over exposed port"). After `-i`, name the key that you
+registered in [step 2](#2-ssh-key-for-runpod). With the new key of that step,
+it looks like this:
 
 ```bash
-ssh root@<pod-ip> -p <port> -i ~/.ssh/id_ed25519
+ssh root@<pod-ip> -p <port> -i ~/.ssh/runpod_ed25519
 ```
 
-Inside the pod you are in `/opt/vivace` with the venv activated. Bring the
-code up to date and run a short smoke test:
+The venv is active after the login. The code is in `/opt/vivace`. Bring it up
+to date and run a short smoke test:
 
 ```bash
 # Pull the latest code (image was built at push time; the running repo
 # inside the container may be behind by a few commits)
+cd /opt/vivace
 git pull
 uv sync --no-dev --frozen  # only re-runs if uv.lock changed
 
@@ -439,27 +444,28 @@ at ~78 GB without it. What to do with the number:
 ### Check how much of its KV cache vLLM really uses
 
 The KV cache is the memory in which vLLM keeps the attention keys and values
-of the sequences that it is generating. vLLM prints a line at engine start
-with the KV cache budget that it computed:
+of the sequences that it is generating. With `VLLM_LOGGING_LEVEL=INFO` set
+(vivace sets `WARNING` by default), vLLM prints a line at engine start with the
+KV cache budget that it computed:
 
 ```
-INFO ... [worker.py] Maximum concurrency for 1280 tokens per request: 92.5x
-INFO ... [executor_base.py] # cuda blocks: 24576, # CPU blocks: 0
+INFO ... [kv_cache_utils.py] GPU KV cache size: <N> tokens, Maximum concurrency for 1,536 tokens per request: <X>x
 ```
 
-`Maximum concurrency for 1280 tokens` means that vLLM can hold 92 concurrent
+`Maximum concurrency for 1,536 tokens` means that vLLM can hold `<X>` concurrent
 sequences of that context length in the pre-allocated budget. If that number
 is much higher than `vllm_max_num_seqs` (256), the KV cache is larger than what
 we ask for. That is fine as headroom, but we will not use it unless we raise
 the concurrency.
 
-To see the real KV usage during a run, read the engine stats that vLLM prints
-periodically:
+To see the real KV usage during a run, let vLLM print its statistics. vivace
+switches them off. Set `disable_log_stats=False` in
+`vivace/rollout/vllm_worker.py`, and start the run with
+`VLLM_LOGGING_LEVEL=INFO`. While it generates, vLLM then prints such a line
+about every 10 seconds:
 
 ```
-INFO ... [metrics.py] Engine 000: Avg prompt throughput: 1234 tok/s, Avg
-generation throughput: 5678 tok/s, Running: 64 reqs, Swapped: 0 reqs,
-Pending: 0 reqs, GPU KV cache usage: 18.2%
+INFO ... [loggers.py] Engine 000: Avg prompt throughput: <N> tokens/s, Avg generation throughput: <N> tokens/s, Running: 64 reqs, Waiting: 0 reqs, GPU KV cache usage: 18.2%, ...
 ```
 
 **`GPU KV cache usage:` is the number to watch.** If it stays below ~50%
@@ -477,8 +483,8 @@ dedicated rollout GPU, because nothing else uses that card.
 
 ### Rule of thumb for the first run
 
-Run a 10-step smoke test. Watch both `mem_peak` (trainer) and the vLLM engine
-stats once they print. Decide from those numbers whether the next run should
+Run a 10-step smoke test. Watch `mem_peak` (trainer) and the KV cache usage of
+vLLM (see above). Decide from those numbers whether the next run should
 raise the batch size further. The current configs (64 trajectories per step
 disaggregated, 128 colocated) are conservative starting points that assume
 ~50% utilization. You will likely have room on both sides to go to 192 or 256.
@@ -491,8 +497,7 @@ These are the ways to follow a run, and the two steps that stop the billing:
   the `--wandb-group` from above:
   `cispo_math_qw25_1.5b_ep2_lr2e5_{disagg,colo}_<hw>`.
 - **Live metrics in the pod.** The trainer logs to stdout only. Launch it
-  inside tmux (`tmux_quickstart.md`) and reattach to read the log, or watch
-  `nvidia-smi -l 2`.
+  inside tmux and reattach to read the log, or watch `nvidia-smi -l 2`.
 - **Stop the pod** when training finishes (web UI, **Stop**). A stopped pod
   costs $0 for compute. The network volume keeps billing at ~$1.20/day.
 - **Delete the pod** if you will not use it for more than 24h. The container

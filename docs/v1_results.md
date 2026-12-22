@@ -385,7 +385,7 @@ runs carry the two eval artifacts of finding 3.
    these counts the signal is too small to call. It is worth testing again at
    3B/7B, where the absolute rates are higher.
 
-### Follow-ups proposed (not yet applied)
+### Follow-ups proposed (both applied in September 2026)
 
 - **Math configs.** Raise the gsm8k `eval_max_new_tokens` from 256 to 1024, in
   the configs and in the generator. This matches the budget of math500 and
@@ -403,7 +403,8 @@ Each entry names the tools for one stage of the benchmark.
   `vivace/configs/experiments/v1_1.5b/`.
 - **Runs.** `tools/run_2x4090_gsm8k_3seed.sh` runs gsm8k v1, and
   `tools/run_2x4090_math_3seed.sh` runs Math without GRPO. Each runs 3 seeds ×
-  the configs in `vivace/configs/experiments/v1_1.5b/`.
+  the configs in `vivace/configs/experiments/v1_1.5b/`. First set `REPO` at
+  the top of each script to the folder of your own clone.
 - **Aggregation.** `tools/aggregate_seeds.py` produces the mean ± std tables.
 - **Plots.** `tools/plot_benchmark.py`, `tools/plot_topp_ab.py` and
   `tools/plot_wallclock.py` draw the figures.

@@ -50,13 +50,13 @@ This is the roadmap: first what is built, then what is planned. Built so far:
   CUDA IPC. LoRA trains small adapter matrices beside the frozen model weights.
 - Disaggregated mode, with separate rollout and trainer GPUs
 - DDP across several trainer GPUs, colocated and disaggregated
-- The MATH, MATH-500 and AIME envs
+- The MATH (Hendrycks or DeepMath-103K), MATH-500 and AIME envs
 - A trainer with several eval envs
 
 Planned:
 
 - FSDP (PyTorch's FullyShardedDataParallel) for large models
-- DeepMath-103K and Omni-MATH envs
+- An Omni-MATH env
 - An optional SFT (supervised fine-tuning) warmup path
 - Agentic envs with tool use: rollout hooks for a calculator, Python and search
 - RL with self-distillation
@@ -67,9 +67,10 @@ Planned:
 
 vivace does not try to be either of these:
 
-- **A heavyweight framework.** There is no plugin system or DSL, no registry, no abstract factory soup and no
-  command bus. You can `pip install -e .`, subclass `Env` and call `register_env("my_env", MyEnv)` to plug a
-  custom benchmark into a YAML-driven run. The codebase itself stays small enough to read end to end.
+- **A heavyweight framework.** There is no plugin system or DSL, no abstract factory soup and no command bus.
+  The envs sit in one plain dict, `ENV_REGISTRY`. You can `pip install -e .`, subclass `Env` and call
+  `register_env("my_env", MyEnv)` to plug a custom benchmark into a YAML-driven run. The codebase itself stays
+  small enough to read end to end.
 - **A replacement for verl, OpenRLHF, TRL or slime.** Those are excellent. vivace is for research and for
   experiments where those libraries get in the way.
 
@@ -205,8 +206,8 @@ The table names a starting config for your situation. Paths are relative to `viv
 ## Benchmark results
 
 The benchmark ran five algorithms with 3 seeds each (7, 13, 42): Qwen2.5-1.5B base, LoRA r=16, 200 steps,
-2×4090 (`configs/experiments/v1_1.5b/`). The table gives greedy accuracy in percent on the full eval split, as
-mean ± sample standard deviation. The gsm8k column was trained on gsm8k, the math500 column on MATH.
+2×4090 (`vivace/configs/experiments/v1_1.5b/`). The table gives greedy accuracy in percent on the full eval
+split, as mean ± sample standard deviation. The gsm8k column was trained on gsm8k, the math500 column on MATH.
 
 | algo | gsm8k | math500 |
 |---|---|---|
@@ -267,7 +268,7 @@ re-run under the v1 protocol on 2×4090, and 7B needs the cluster. Until then th
 [Benchmark results](#benchmark-results) are the release numbers.
 
 [`docs/IMPLEMENTATION_NOTES.md`](docs/IMPLEMENTATION_NOTES.md) has the canonical-vs-mask 2×2 ablation, the
-fp32-reduction fix, and why the default `kl_coef` moved from 0.01 to 0.02.
+fp32-reduction fix, and a note on the default `kl_coef` of 0.02.
 [`docs/v1_results.md`](docs/v1_results.md) has the 3-seed tables.
 
 ## Repository layout
@@ -282,16 +283,20 @@ vivace/                    # installable package
 │   └── sft.py             # Optional SFT warmup (stub)
 ├── envs/                  # Benchmark wrappers behind a common Env interface
 │   ├── base.py            # Env ABC + Example
+│   ├── multiturn_base.py  # MultiTurnEnv, the interface for tool use (stub)
 │   ├── gsm8k.py           # GSM8K
 │   ├── math.py            # MATH (Hendrycks) and DeepMath-103K — train env
+│   ├── math_python.py     # MATH with a Python tool (stub)
 │   ├── math500.py         # MATH-500 — held-out 500-problem eval
 │   ├── aime.py            # AIME 2024 / 2025 / 2026
 │   ├── matharena.py       # HMMT, BRUMO, SMT, CMIMC 2025-26 and SmallMath — eval
-│   ├── math_prompt.py     # shared math prompt + answer-extraction utilities
+│   ├── math_prompt.py     # shared math prompt
+│   ├── revisions.py       # pinned dataset revisions
 │   └── __init__.py        # ENV_REGISTRY + make_env + register_env
 ├── rewards.py             # Rule-based reward functions
 ├── rollout/               # Rollout backends
 │   ├── hf_sampler.py      # HF generate (single-GPU dev)
+│   ├── multiturn.py       # rollout loop for tool use (stub)
 │   └── vllm_worker.py     # vLLM + weight sync (receive side)
 ├── train/
 │   └── trainer.py         # The orchestrator
@@ -300,6 +305,7 @@ vivace/                    # installable package
 ├── utils/
 │   ├── stats.py           # TrainingStats + plots
 │   ├── logging.py         # wandb wrapper, console logger
+│   ├── manifest.py        # run_manifest.json: config, commit, versions, seeds
 │   ├── perf.py            # Timer, throughput measurement
 │   ├── profiling.py       # torch.profiler → Chrome trace
 │   ├── weight_sync.py     # NCCL broadcast trainer → vLLM
@@ -309,6 +315,7 @@ vivace/                    # installable package
 ├── configs/               # YAML recipes; experiments/v1_1.5b/ = benchmark configs
 └── scripts/               # train (vivace-train), plot, bench_eval; sft/eval are stubs
 tests/                     # pytest unit tests + GPU scripts: weight sync, vLLM↔HF probe, run compare
+tools/                     # config generator, launch scripts, seed tables, plots, re-scoring
 docker/                    # cu13 devel image + push.sh
 docs/                      # v1_results, IMPLEMENTATION_NOTES, running_experiments, ...
 ```
@@ -319,8 +326,8 @@ A new loss is one branch in one function:
 
 1. Open `vivace/algos/policy_gradient.py`.
 2. Add a new branch to the `if/elif` ladder in `compute_loss`. Most variants are 5-15 lines.
-3. Add the new value to the comment that lists the `loss_type` values in `RLConfig`
-   (`vivace/algos/types.py`).
+3. Add the new value to the comment that lists the `loss_type` values in `RLConfig` and to the set of accepted
+   names in `validate_rl_config` (both in `vivace/algos/types.py`).
 4. Optionally add a YAML preset under `vivace/configs/`.
 
 That is all: no registry, no plugin file, no new files. Variants compose with any `adv_type` automatically.

@@ -47,14 +47,18 @@ engine it sets which GPUs the child sees and removes torchrun's environment vari
 ```python
 old_visible = os.environ.get("CUDA_VISIBLE_DEVICES")
 # Child reads physical ids: translate gpu_ids through any outer mask.
-outer = list(map(int, old_visible.split(","))) if old_visible else None
-os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(str(outer[g] if outer else g) for g in gpu_ids)
+if old_visible:
+    outer_list = [x.strip() for x in old_visible.split(",") if x.strip()]   # may be GPU-<uuid> / MIG-<uuid>
+    physical_ids = [outer_list[g] for g in gpu_ids]
+else:
+    physical_ids = list(gpu_ids)
+os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(str(p) for p in physical_ids)
 # Pop RANK/WORLD_SIZE/MASTER_*, or EngineCore joins torchrun's TCPStore.
-saved = {k: os.environ.pop(k) for k in _torchrun_env_keys if k in os.environ}
+saved_torchrun_env = {k: os.environ.pop(k) for k in _torchrun_env_keys if k in os.environ}
 
-self.llm = LLM(model=model_name, tensor_parallel_size=tp_size, ...)
+self.llm = LLM(**llm_kwargs)   # model, tensor_parallel_size, enable_sleep_mode=colocated, ...
 
-# ...restore CUDA_VISIBLE_DEVICES (or del) and saved
+# ...restore CUDA_VISIBLE_DEVICES (or del) and saved_torchrun_env
 ```
 
 With tensor parallelism (TP > 1), vLLM itself starts additional worker processes inside the EngineCore and
@@ -72,7 +76,7 @@ trainer trains.
 | **TRL** ([huggingface/trl](https://github.com/huggingface/trl)) | single-controller, vLLM colocated or as separate server | vLLM | direct or HTTP | partial | The mainstream HF integration. Supports GRPO, DPO and PPO. |
 | **OpenRLHF** ([OpenRLHF/OpenRLHF](https://github.com/OpenRLHF/OpenRLHF)) | Ray actors (trainer, rollout, ref and critic are separate) | vLLM | NCCL via Ray | yes (async RLHF) | Ray and DeepSpeed. Mature, and popular for models above 70B. |
 | **veRL / HybridFlow** ([verl-project/verl](https://github.com/verl-project/verl)) | Ray actors with named resource pools, hybrid controller | vLLM | NCCL | yes | By ByteDance. It powered DAPO. Resource pools per role. |
-| **slime** ([THUDM/slime](https://github.com/THUDM/slime)) | three independent services (trainer, SGLang, HTTP router) | SGLang | HTTP weight push (the router fans out via NCCL on the inference side) | yes | By ByteDance. Maximum process isolation, friendly to several machines. |
+| **slime** ([THUDM/slime](https://github.com/THUDM/slime)) | three independent services (trainer, SGLang, HTTP router) | SGLang | HTTP weight push (the router fans out via NCCL on the inference side) | yes | By THUDM / Z.ai. Maximum process isolation, friendly to several machines. |
 | **Miles** ([radixark/miles](https://github.com/radixark/miles), [LMSYS post](https://www.lmsys.org/blog/2025-11-19-miles/)) | fork of slime, with SGLang and Megatron-LM | SGLang | HTTP-style (via the slime infrastructure) | yes | The first with end-to-end FP8 sampling and training. Targets post-training of large MoE models. |
 | **AReaL** ([inclusionAI/AReaL](https://github.com/inclusionAI/AReaL)) | fully async: generation streams continuously, training consumes batches as they are ready | vLLM | NCCL | **fully** async | By Ant Group and Tsinghua. About 2.77× speedup over sync at parity. |
 | **NeMo-RL** ([NVIDIA-NeMo/RL](https://github.com/NVIDIA-NeMo/RL)) | orchestrated by Ray, several training backends (DTensor, Megatron-Core) | vLLM, Megatron | NCCL | yes | By NVIDIA. Replaces NeMo-Aligner. Trained NeMotron-3-Nano-30B. |

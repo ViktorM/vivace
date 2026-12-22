@@ -33,9 +33,9 @@ The local machine with 2× 4090 has carried the v1 benchmark
 seeds, with Qwen2.5-1.5B and LoRA of rank 16. Beyond that, it hits three
 limits:
 
-- **Effective batch.** A gradient step uses only 32 trajectories: batch size 1
+- **Effective batch.** A gradient step uses only 64 trajectories: batch size 1
   (problems per micro-batch) × group size 8 (answers per problem) × 4
-  accumulation steps. Most of the RL instability patterns that we observed at
+  accumulation steps × 2 GPUs. Most of the RL instability patterns that we observed at
   this scale resolve with bigger batches. Paper recipes (MiniMax CISPO at 512
   H800s, DeepSeek R1) need effective batches of cluster size to be reproduced
   faithfully.
@@ -158,7 +158,7 @@ A hyphen means that no price is listed.
 | **B200 preemptible (Nebius)** | $3.05 | $6.10 | $12.20 | $24.40 | - |
 | **H200 141GB (Hyperbolic, 2026-12-14)** | from $3.99 | - | - | from $31.92 | - |
 | **B200 192GB (Hyperbolic, 2026-12-14)** | - | - | - | from $47.92 | - |
-| **RTX PRO 6000 96GB Blackwell** | Not on Runpod yet. Some smaller clouds list ~$1.50–2.00/hr (to verify, a 2025–26 release). | | | | |
+| **RTX PRO 6000 96GB Blackwell** | $2.69 on Runpod (2026-12-21). Some smaller clouds list ~$1.50–2.00/hr (to verify, a 2025–26 release). | | | | |
 
 ### Which GPU type to choose
 
@@ -183,9 +183,9 @@ Each GPU type suits a different kind of vivace work:
   or newer** for sm_100 support, and 13.x is recommended.
 - **RTX PRO 6000 (Blackwell, 96 GB)** has an interesting price for its
   performance for solo research. It has the Blackwell architecture and more
-  memory than an H100 80GB at about half the price per hour. It is not on
-  Runpod yet, but smaller providers have it (Lambda 1-Click, FluidStack,
-  Cudo). It is worth another look in 1–2 months as availability expands.
+  memory than an H100 80GB SXM at about 60% of its price per hour: $2.69 on
+  Runpod, against $4.39 (both on 2026-12-21; the H100 price in the table above
+  is from May). Smaller providers have it too (Lambda 1-Click, FluidStack, Cudo).
 
 ### How Modal and Runpod differ besides price
 
@@ -285,9 +285,13 @@ This phase measures how training scales from one GPU to eight.
 The configs `math/cispo_{1x,2x,4x,8x}80GB_colo.yaml` give every rank the same
 work: batch size 4, group size 8 and 2 accumulation steps, which is 64
 trajectories per rank per step. The global batch is therefore 64 × the number
-of ranks: 64 / 128 / 256 / 512 trajectories per step. That is 2×–16× the 32 of
-the desktop. `math/cispo_2x80GB.yaml` is the disaggregated counterpart at 64
+of ranks: 64 / 128 / 256 / 512 trajectories per step. That is 1×–8× the 64 of
+the v1 benchmark. `math/cispo_2x80GB.yaml` is the disaggregated counterpart at 64
 trajectories per step.
+
+One setting still differs: the 2× recipe allows 1,024 new tokens per answer, the
+other three 768. Pass `--max-new-tokens 768` for the 2× point, so that every GPU
+does the same work at all four points.
 
 1. Run all four points on **one 8-GPU node**, on a subset of its GPUs for the
    smaller points. Never run them as four separate cloud invocations, because
@@ -307,8 +311,8 @@ trajectories per step.
    about 30% in step time.
 5. Part of the deferred queue already ran in May 2026 as the colocated 4×H200
    set: Adam with a second beta of 0.95 and an epsilon of 1e-15, a KL
-   coefficient of 0.02, and 2, 4 and 8 optimisation epochs
-   (`docs/ablation_studies.md`). LoRA rank 32 and the rest remain.
+   coefficient of 0.02, and 2, 4 and 8 optimisation epochs. LoRA rank 32 and
+   the rest remain.
 
 ### Phase 3: Modal port for seed sweeps (week 3, about 2 days)
 
@@ -346,8 +350,8 @@ These are the things that can go wrong on the two providers:
   writes to its own subdirectory. Do not share files between pods that run at
   the same time.
 - **Modal's image DSL is not raw Docker.** Some pip flags do not translate.
-  Plan 1-2 days for the port, and do not merge it until the CI of vivace
-  passes on the Modal image.
+  Plan 1-2 days for the port, and do not merge it until the tests of vivace
+  pass on the Modal image.
 - **Modal's `@clustered` beta enforces 8 GPUs per node (after 2026-05-31).**
   There are no `H100:4` clusters. For development jobs the size of the 2× 4090
   machine, stay local.

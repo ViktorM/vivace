@@ -19,10 +19,9 @@ decisions that the plan assumes.
 
 Companion docs:
 
-- `v1_benchmark_plan.md`, the v1 benchmark plan, holds the targets, the base pass@K map and the eval protocol.
-  It is still valid.
+- The v1 benchmark plan, which is not in this repository, holds the targets, the base pass@K map and the eval
+  protocol. It is still valid.
 - [`v1_results.md`](v1_results.md) holds the results that exist.
-- `reviews/2026-09-01-deep-review.md` holds the findings referenced below.
 
 The plan uses this shorthand:
 
@@ -40,8 +39,9 @@ A gate is a fix or a decision that must be in place before the tables are re-run
 is the expensive mistake. Everything below is a one-day punch list that changes what the runs measure.
 
 1. **Stack.** The stack is vLLM 0.28, torch 2.13, transformers 5.16 and peft 0.20 (`uv.lock`, Dockerfile).
+   (Note of 2026-12-21: `uv.lock` now has vLLM 0.32.0, torch 2.13.0, transformers 5.19.0 and peft 0.22.0.)
    Validate it on a GPU before the first re-run, with these checks:
-   - `tools/vllm_upgrade_smoke.py`
+   - `tools/vllm_upgrade_smoke.py` (a local script, not in this repository)
    - tests/test_weight_sync.py --method disk|nccl
    - a colocated run of twenty steps
    - a DDP run with two ranks
@@ -135,7 +135,7 @@ early), B1, B3, B4, B2, B5, B6, B8.
 ## 3. Tier 3: Runpod 1-2-4-8 H100 SXM (H200 variant)
 
 This tier measures scaling over the GPU counts in the heading and runs the headline cells. These points stay
-from `v1_benchmark_plan.md` and `cluster_support.md`:
+from the v1 benchmark plan and `cluster_support.md`:
 
 - One 8-GPU node, with GPU subsets for all four points. Never four separate rentals.
 - H100 SXM for the writeup numbers, A100 only as a fallback.
