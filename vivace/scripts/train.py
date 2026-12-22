@@ -86,7 +86,11 @@ def set_environment(cfg: TrainerConfig) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    cfg = load_config(*parse_args(sys.argv[1:] if argv is None else argv))
+    path, changes = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        cfg = load_config(path, changes)
+    except (OSError, ValueError) as mistake:            # its message is enough
+        sys.exit(f"vivace-train: {mistake}")
     set_environment(cfg)
     from vivace.train.trainer import Trainer
     if os.environ.get("RANK", "0") == "0":              # torchrun sets RANK for every process

@@ -25,8 +25,7 @@ import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 from transformers import AutoTokenizer, AutoModelForCausalLM
 
-from vivace.algos.types import validate_rl_config
-from vivace.config import TrainerConfig
+from vivace.config import TrainerConfig, validate
 from vivace.algos.policy_gradient import (
     build_response_mask, compute_advantages, compute_token_logprobs,
     compute_kl, compute_loss, rl_step, takes_one_row, trim_shared_padding,
@@ -50,29 +49,6 @@ from vivace.utils.distributed import is_main_process, barrier, init_distributed,
 from vivace.utils.checkpointing import save_checkpoint
 
 from peft import LoraConfig, get_peft_model, TaskType
-
-
-# --- dtype mapping ---
-DTYPE_MAP = {
-    "bfloat16": torch.bfloat16,
-    "bf16": torch.bfloat16,
-    "float16": torch.float16,
-    "fp16": torch.float16,
-    "float32": torch.float32,
-    "fp32": torch.float32,
-    "float8_e4m3fn": torch.float8_e4m3fn,      # FP8 (Hopper/Ada) — forward pass only for now
-    "fp8": torch.float8_e4m3fn,
-    "float8_e5m2": torch.float8_e5m2,          # FP8 alternate format (wider range, less precision)
-}
-
-
-# vLLM's names for the dtypes rollouts can run in. Trainer and vLLM must agree:
-# nccl / ipc sync copies raw tensors and asserts on dtype.
-VLLM_DTYPE = {
-    "bfloat16": "bfloat16", "bf16": "bfloat16",
-    "float16": "float16", "fp16": "float16",
-    "float32": "float32", "fp32": "float32",
-}
 
 
 def interval_due(step: int, every: int | None) -> bool:
@@ -108,12 +84,6 @@ def _find_free_port(rank_hint: int = 0) -> int:
     port = s.getsockname()[1]
     s.close()
     return port
-
-
-def _resolve_dtype(name: str) -> torch.dtype:
-    if name not in DTYPE_MAP:
-        raise ValueError(f"unknown dtype {name!r}, expected one of {list(DTYPE_MAP)}")
-    return DTYPE_MAP[name]
 
 
 def compile_layers(model, **options) -> None:
@@ -232,6 +202,7 @@ class Trainer:
         Full FT needs a frozen deepcopy (~2× model VRAM).
         """
         self.cfg = cfg
+        self.profiling_cfg = ProfilingConfig(**(cfg.profiling or {}))  # checks the settings too
         self.train_envs, self.eval_envs = self._build_envs(cfg)
         # `self.env` = first train env. Used by rollout/eval paths that need
         # one env handle (format_prompt, reward_fn). Multi-train assumes these
@@ -254,42 +225,11 @@ class Trainer:
         _print_system_info()
         torch.backends.cuda.matmul.allow_tf32 = True
 
-        # --- Distributed init (before validation — it needs world_size) ---
+        # --- Distributed init (validate needs world_size) ---
         rank, local_rank, world_size = init_distributed()
         self.rank, self.local_rank, self.world_size = rank, local_rank, world_size
 
-        # --- Validation ---
-        if cfg.tensor_parallel_size != 1:
-            raise NotImplementedError("vLLM TP > 1 not supported yet")
-        if len(cfg.trainer_gpus) != world_size:
-            raise ValueError(
-                f"len(trainer_gpus)={len(cfg.trainer_gpus)} must equal WORLD_SIZE={world_size}"
-            )
-        if cfg.mode == "colocated":
-            if cfg.trainer_gpus != cfg.rollout_gpus:
-                raise ValueError(
-                    f"colocated mode requires trainer_gpus == rollout_gpus, got "
-                    f"{cfg.trainer_gpus} vs {cfg.rollout_gpus}"
-                )
-        elif cfg.mode == "disaggregated":
-            # 1:1 trainer:rollout pairing — each trainer rank gets its own vLLM
-            # worker on a dedicated rollout GPU (gpu_ids=[rollout_gpus[local_rank]]
-            # in the VLLMRolloutWorker constructor below). The NCCL weight-sync
-            # path builds one comm per rank (each rank does its own
-            # StatelessProcessGroup rendezvous on a separate port), so DDP across
-            # multiple trainer ranks works without a global trainer↔vLLM group.
-            if len(cfg.rollout_gpus) != world_size:
-                raise ValueError(
-                    f"disaggregated mode requires len(rollout_gpus)={len(cfg.rollout_gpus)} "
-                    f"to equal WORLD_SIZE={world_size} (1:1 trainer:rollout pairing). "
-                    f"Got trainer_gpus={cfg.trainer_gpus}, rollout_gpus={cfg.rollout_gpus}."
-                )
-            if set(cfg.trainer_gpus) & set(cfg.rollout_gpus):
-                raise ValueError(
-                    f"disaggregated mode requires disjoint trainer/rollout GPU sets, got "
-                    f"trainer_gpus={cfg.trainer_gpus}, rollout_gpus={cfg.rollout_gpus}. "
-                    f"Use mode='colocated' for shared-GPU layouts."
-                )
+        validate(cfg, world_size)
 
         # --- Resolve devices ---
         # Each rank picks its primary device by LOCAL_RANK from the cfg pools;
@@ -334,7 +274,7 @@ class Trainer:
                       f"{before} → {after}  ({pct:.2f}% dropped)")
 
         # --- Model ---
-        model_dtype = _resolve_dtype(cfg.dtype)
+        model_dtype = getattr(torch, cfg.dtype)
         self.model = AutoModelForCausalLM.from_pretrained(
             cfg.model_name, dtype=model_dtype,
             low_cpu_mem_usage=True, trust_remote_code=True,
@@ -438,16 +378,11 @@ class Trainer:
             # vLLM runs pure base generation — and enable_lora=True would re-parent its
             # linear weights under `.base_layer.weight`, breaking name matching in the sync loop.
             vllm_enable_lora = cfg.use_lora and cfg.weight_sync_method == "disk"
-            if cfg.dtype not in VLLM_DTYPE:
-                raise ValueError(
-                    f"dtype {cfg.dtype!r} has no vLLM rollout equivalent; use one of "
-                    f"{sorted(set(VLLM_DTYPE.values()))}, or use_vllm: false"
-                )
             self.rollout_worker = VLLMRolloutWorker(
                 model_name=cfg.model_name,
                 gpu_ids=[cfg.rollout_gpus[local_rank]],
                 gpu_memory_utilization=cfg.gpu_memory_utilization,
-                dtype=VLLM_DTYPE[cfg.dtype],   # was never forwarded: a non-bf16 trainer met a bf16 engine at the first sync
+                dtype=cfg.dtype,
                 enable_lora=vllm_enable_lora,
                 colocated=(cfg.mode == "colocated"),
                 enforce_eager=cfg.enforce_eager,
@@ -461,7 +396,6 @@ class Trainer:
         self.rl_cfg = cfg.rl
         # RLConfig.log_interval has no consumer left; mirror the trainer's so they never disagree.
         self.rl_cfg.log_interval = cfg.log_interval
-        validate_rl_config(self.rl_cfg)
 
         # --- Optimizer + scheduler ---
         # Two modes: plain cosine, or cosine→linear-ramp-restart→cosine. The restart
@@ -542,9 +476,6 @@ class Trainer:
             # )
             pass
 
-        # --- Profiling ---
-        self.profiling_cfg = ProfilingConfig(**(cfg.profiling or {}))
-
         # ----- Weight-sync param filter -----
         # LoRA changes ONLY the target-module weights — embeddings, norms,
         # untargeted MLPs, and all biases are bit-identical to what vLLM loaded
@@ -564,19 +495,6 @@ class Trainer:
         # See docs/training_theory.md and docs/weight_sync_approaches.md.
         self._nccl_sync_state = None
         if cfg.weight_sync_method == "nccl" and self.rollout_worker is not None:
-            # NCCL can't communicate between two ranks on the same GPU device
-            # (ncclCommInitRank rejects with NCCL_INVALID_USAGE); colocated mode
-            # must use "ipc" (or "disk").
-            if cfg.mode == "colocated":
-                shared = set(cfg.trainer_gpus) & set(cfg.rollout_gpus)
-                if shared:
-                    raise ValueError(
-                        f"weight_sync_method='nccl' requires distinct trainer/rollout GPUs, "
-                        f"but mode='colocated' and trainer_gpus={cfg.trainer_gpus} share "
-                        f"{sorted(shared)} with rollout_gpus={cfg.rollout_gpus}. "
-                        f"Use weight_sync_method='disk' for colocated mode, or set "
-                        f"mode='disaggregated' with separate GPUs."
-                    )
             from vllm.distributed.utils import StatelessProcessGroup
             from vllm.distributed.device_communicators.pynccl import PyNcclCommunicator
             from vivace.utils.weight_sync import (
@@ -659,11 +577,6 @@ class Trainer:
         # IPC sync state. Same-GPU zero-copy via CUDA IPC handles.
         self._ipc_sync_state = None
         if cfg.weight_sync_method == "ipc" and self.rollout_worker is not None:
-            if cfg.mode != "colocated":
-                raise ValueError(
-                    "weight_sync_method='ipc' is only meaningful in colocated mode. "
-                    "For disaggregated, use 'nccl' (faster) or 'disk'."
-                )
             from vivace.utils.weight_sync import (
                 allocate_fused_buffers, allocate_merged_buffers, build_param_specs,
                 validate_filter_coverage,
@@ -698,48 +611,15 @@ class Trainer:
 
         Returns (train_envs, eval_envs) where eval_envs is a list of
         (name, env) pairs so the eval loop can prefix wandb keys per env.
+        `validate` checks that the lists fit together.
         """
-        train_names = [cfg.env_name] if isinstance(cfg.env_name, str) else list(cfg.env_name)
-        if not train_names:
-            raise ValueError("env_name must be a non-empty string or list[str]")
+        train_kwargs = cfg.env_kwargs
+        if not isinstance(train_kwargs, list):        # one for all sets
+            train_kwargs = [train_kwargs or {}] * len(cfg.train_sets)
+        train_envs = [make_env(n, **kw) for n, kw in zip(cfg.train_sets, train_kwargs)]
 
-        # Per-train-env kwargs. dict → broadcast to all; list[dict] → must match length.
-        if cfg.env_kwargs is None:
-            train_kwargs: list[dict] = [{} for _ in train_names]
-        elif isinstance(cfg.env_kwargs, dict):
-            train_kwargs = [cfg.env_kwargs for _ in train_names]
-        else:
-            if len(cfg.env_kwargs) != len(train_names):
-                raise ValueError(
-                    f"env_kwargs list length ({len(cfg.env_kwargs)}) must match "
-                    f"env_name list length ({len(train_names)})"
-                )
-            train_kwargs = list(cfg.env_kwargs)
-        train_envs = [make_env(n, **kw) for n, kw in zip(train_names, train_kwargs)]
-
-        if cfg.eval_envs is not None:
-            eval_names = list(cfg.eval_envs)
-        elif len(train_names) == 1:
-            eval_names = train_names                  # backward-compat for str env_name
-        else:
-            raise ValueError(
-                "eval_envs must be set explicitly when env_name is a list "
-                "(no canonical default for multi-train mixes)"
-            )
-        if cfg.eval_env_kwargs is None:
-            eval_kwargs: list[dict] = [{} for _ in eval_names]
-        else:
-            if len(cfg.eval_env_kwargs) != len(eval_names):
-                raise ValueError(
-                    f"eval_env_kwargs list length ({len(cfg.eval_env_kwargs)}) must "
-                    f"match eval_envs length ({len(eval_names)})"
-                )
-            eval_kwargs = list(cfg.eval_env_kwargs)
-        if cfg.eval_max_new_tokens is not None and len(cfg.eval_max_new_tokens) != len(eval_names):
-            raise ValueError(
-                f"eval_max_new_tokens list length ({len(cfg.eval_max_new_tokens)}) must "
-                f"match eval_envs length ({len(eval_names)})"
-            )
+        eval_names = cfg.eval_envs or cfg.train_sets
+        eval_kwargs = cfg.eval_env_kwargs or [{}] * len(eval_names)
         eval_envs = [(n, make_env(n, **kw)) for n, kw in zip(eval_names, eval_kwargs)]
         return train_envs, eval_envs
 

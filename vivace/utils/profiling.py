@@ -22,7 +22,7 @@ from __future__ import annotations
 import io
 import os
 from contextlib import redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 
 import torch
@@ -41,6 +41,16 @@ class ProfilingConfig:
     with_stack: bool = False     # captures Python stack — expensive, off by default
     with_flops: bool = True
     output_dir: str | None = None  # defaults to {run_dir}/profiling/
+
+    def __post_init__(self):
+        for f in fields(self):
+            value = getattr(self, f.name)
+            # f.type is a text here, such as "int" or "str | None".
+            if value != f.default and type(value).__name__ not in f.type:
+                raise ValueError(f"profiling: {f.name} expects {f.type}, got {value!r}")
+        if not 0 <= self.start_step < self.end_step:
+            raise ValueError(f"profiling needs 0 <= start_step < end_step, got {self.start_step} "
+                             f"and {self.end_step}")
 
 
 def create_profiler(cfg: ProfilingConfig) -> profile | None:

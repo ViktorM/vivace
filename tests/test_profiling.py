@@ -10,6 +10,8 @@ from datetime import datetime
 import pytest
 
 import vivace.utils.profiling as profiling
+from vivace.config import TrainerConfig
+from vivace.train.trainer import Trainer
 from vivace.utils.profiling import ProfilingConfig, create_profiler, export_and_summarize
 
 
@@ -58,3 +60,18 @@ def test_every_gpu_process_writes_its_own_trace(tmp_path, monkeypatch):
         monkeypatch.setattr(profiling, "get_rank", lambda rank=rank: rank)
         _, files = _run(tmp_path, steps=6)
     assert [name.split("_")[-1] for name in files] == ["120000.json", "rank1.json"]
+
+
+@pytest.mark.parametrize("settings, named", [
+    ({"enabeld": True}, "enabeld"),
+    ({"enabled": "false"}, "enabled"),          # every text counts as true
+    ({"start_step": None}, "start_step"),
+    ({"end_step": "soon"}, "end_step"),
+    ({"start_step": -1}, "start_step"),
+    ({"start_step": 3, "end_step": 3}, "end_step"),
+])
+def test_a_wrong_setting_stops_the_run_before_anything_loads(settings, named):
+    """The trace begins only in step 5, minutes after the start."""
+    cfg = TrainerConfig(model_name="there is no such model", profiling=settings)
+    with pytest.raises((TypeError, ValueError), match=named):
+        Trainer(cfg)

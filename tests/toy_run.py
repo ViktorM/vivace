@@ -302,8 +302,10 @@ def weight_vllm_should_hold(name):
 
 
 class Engine:
-    def __init__(self, model_name, colocated, gpu_ids, enable_lora, **_):
-        seen.engine = dict(gpu_ids=gpu_ids, colocated=colocated, enable_lora=enable_lora)
+    def __init__(self, model_name, colocated, gpu_ids, enable_lora, dtype, **_):
+        seen.engine = dict(
+            gpu_ids=gpu_ids, colocated=colocated, enable_lora=enable_lora, dtype=dtype
+        )
         self.colocated, self.asleep, self._current_lora = colocated, False, None
         self.weights = checkpoint_as_vllm_loads_it(model_name)
         self.llm = types.SimpleNamespace(generate=self._evaluate, reset_prefix_cache=lambda: None)

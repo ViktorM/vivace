@@ -7,7 +7,7 @@ import textwrap
 import pytest
 
 from vivace.config import FIELD_TYPES, load_config
-from vivace.scripts.train import FLAGS, parse_args, set_environment
+from vivace.scripts.train import FLAGS, main, parse_args, set_environment
 
 COLO = "vivace/configs/gsm8k/dapo_0.5b_colo.yaml"
 DISAGG = "vivace/configs/gsm8k/dapo_2x4090.yaml"
@@ -110,6 +110,17 @@ def test_reading_settings_does_not_import_torch():
 
 
 @pytest.mark.parametrize("change, named", [
+    ("mode=disagg", "mode"),
+    ("weight_sync_method=nccl", "weight_sync_method"),      # needs two GPUs
+    ("tensor_parallel_size=2", "tensor_parallel_size"),
+    ("rollout_gpus=[1]", "rollout_gpus"),                   # colocated is one GPU
+    ("trainer_gpus=[0, 1]", "rollout GPU"),
+    ("eval_interval=-1", "eval_interval"),
+    ("eval_max_new_tokens=[1, 2, 3]", "eval_max_new_tokens"),
+    ("env_name=[gsm8k, math]", "eval_envs"),                # which of them would be scored?
+    ("env_name=[]", "env_name"),
+    ("dtype=fp8", "dtype"),
+    ("vllm_max_model_len=256", "vllm_max_model_len"),       # no room for a prompt
     ("rl.lr=null", "rl.lr"),
     ("rl.batch_size=two", "rl.batch_size"),
     ("num_stepz=3", "num_stepz"),
@@ -117,6 +128,48 @@ def test_reading_settings_does_not_import_torch():
 def test_impossible_settings_are_refused_and_named(change, named):
     with pytest.raises(ValueError, match=named):
         _cfg(change)
+
+
+def test_the_start_command_tells_a_mistake_without_a_traceback():
+    with pytest.raises(SystemExit, match="^vivace-train: unknown setting 'num_stepz'$"):
+        main(["--config", COLO, "--set", "num_stepz=3"])
+    with pytest.raises(SystemExit, match="^vivace-train: .*no_such_file.yaml"):
+        main(["--config", "no_such_file.yaml"])
+
+
+def test_vllm_must_have_room_for_the_longest_prompt_and_response():
+    """It ends a response at its own limit, and nothing would count the response as cut off."""
+    fits = ("vllm_max_model_len=1024", "max_prompt_tokens=512", "eval_max_new_tokens=512")
+    assert _cfg(*fits).vllm_max_model_len == 1024
+    with pytest.raises(ValueError, match="1024, too small for a prompt of 512 .* of 513 tokens"):
+        _cfg(*fits, "eval_max_new_tokens=513")
+    with pytest.raises(ValueError, match="1024, too small for a prompt of 512 .* of 600 tokens"):
+        _cfg(*fits, "rl.max_new_tokens=600")
+    assert not _cfg(*fits, "eval_max_new_tokens=513", "eval_use_vllm=false").eval_use_vllm
+
+
+def test_a_dtype_can_be_written_short():
+    assert _cfg("dtype=bf16").dtype == "bfloat16"
+
+
+def test_a_run_has_one_process_for_each_trainer_gpu(monkeypatch):
+    two = ("trainer_gpus=[0, 1]", "rollout_gpus=[0, 1]")
+    with pytest.raises(ValueError, match="nproc_per_node=2"):
+        _cfg(*two)
+    monkeypatch.setenv("WORLD_SIZE", "2")                   # as torchrun does
+    assert _cfg(*two).trainer_gpus == [0, 1]
+
+
+def test_a_gpu_of_a_disaggregated_run_is_for_the_trainer_or_for_vllm():
+    with pytest.raises(ValueError, match="must not overlap"):
+        load_config(DISAGG, ["rollout_gpus=[0]"])
+
+
+def test_disk_copies_the_adapter_so_there_must_be_one():
+    full = ("weight_sync_method=disk", "use_lora=false")
+    with pytest.raises(ValueError, match="without LoRA"):
+        _cfg(*full)
+    assert not _cfg(*full, "use_vllm=false").use_lora       # nothing is copied then
 
 
 def test_set_reaches_into_a_block_also_when_the_recipe_does_not_have_it():

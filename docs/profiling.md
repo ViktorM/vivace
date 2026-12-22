@@ -49,7 +49,7 @@ appear as named `record_function` ranges. Each `step_N` range contains the range
 
 ## The config options
 
-The block below lists every option with its default.
+The block below lists every option with its default. A wrong name or value stops the run at once.
 
 ```yaml
 profiling:

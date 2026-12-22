@@ -105,7 +105,16 @@ def test_every_gpu_starts_its_own_engine(run):
             gpu_ids=[run.settings["rollout_gpus"][rank]],
             colocated=run.settings["mode"] == "colocated",
             enable_lora=run.settings["weight_sync_method"] == "disk",
+            dtype=run.settings["dtype"],  # the copied weights must have the trainer's type
         )
+
+
+def test_settings_that_were_put_together_in_python_are_checked_too(tmp_path):
+    """They do not pass through load_config, which checks the settings of a recipe."""
+    settings = {**SETTINGS, "rollout_gpus": [1]}
+    refused = "colocated needs the same trainer_gpus and rollout_gpus"
+    with pytest.raises(AssertionError, match=refused):
+        run_on_cpu([TOY_RUN, json.dumps(settings), str(tmp_path)], tmp_path)
 
 
 def test_vllm_is_asked_for_the_settings_of_the_recipe(run):

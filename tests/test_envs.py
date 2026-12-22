@@ -150,3 +150,20 @@ def test_matharena_env_loads_its_pinned_repo(hub, name, repo):
     examples = make_env(name).load_split("eval")
     assert [(ex.problem, ex.answer) for ex in examples] == [("p1", "2^{9}"), ("p2", "5")]
     assert hub.calls == [(repo, {"split": "train", "revision": DATASET_REVISIONS[repo]})]
+
+
+def test_every_problem_set_gets_its_own_settings():
+    from vivace.config import TrainerConfig
+    from vivace.train.trainer import Trainer
+
+    two = dict(env_name=["math", "math"], eval_envs=["gsm8k", "math"])
+    deep = {"corpus": "deepmath"}
+    cfg = TrainerConfig(**two, env_kwargs=[deep, {}], eval_env_kwargs=[{}, deep])
+    trained, scored = Trainer._build_envs(cfg)
+    assert [env.corpus for env in trained] == ["deepmath", "hendrycks"]
+    assert [(name, env.name) for name, env in scored] == [("gsm8k", "gsm8k"), ("math", "math")]
+    assert scored[1][1].corpus == "deepmath"
+
+    trained, scored = Trainer._build_envs(TrainerConfig(**two, env_kwargs=deep))
+    assert [env.corpus for env in trained] == ["deepmath"] * 2, "one block is for all sets"
+    assert scored[1][1].corpus == "hendrycks", "and not for the evaluation"

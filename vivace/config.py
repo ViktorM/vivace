@@ -6,6 +6,7 @@ vLLM have loaded.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field, fields
 
 import yaml
@@ -114,10 +115,16 @@ class TrainerConfig:
     eval_gpus: list[int] = field(default_factory=list)      # a vLLM of its own for the evaluation
     tensor_parallel_size: int = 1                   # several GPUs for one vLLM; only 1 works
 
+    @property
+    def train_sets(self) -> list[str]:
+        """`env_name` as a list, also when it is one name."""
+        return [self.env_name] if isinstance(self.env_name, str) else self.env_name
+
 
 # The declared types as text: "float", "list[str] | None".
 FIELD_TYPES = {f.name: f.type for f in fields(TrainerConfig)}
 FIELD_TYPES |= {f"rl.{f.name}": f.type for f in fields(RLConfig)}
+DTYPES = {"bf16": "bfloat16", "fp16": "float16", "fp32": "float32"}
 
 
 def typed(name: str, value):
@@ -197,5 +204,65 @@ def load_config(path: str, changes: list[str] | tuple = ()) -> TrainerConfig:
         apply_change(recipe, change)
 
     rl = RLConfig(**{k: typed(f"rl.{k}", v) for k, v in recipe.pop("rl").items()})
-    validate_rl_config(rl)
-    return TrainerConfig(rl=rl, **{k: typed(k, v) for k, v in recipe.items()})
+    cfg = TrainerConfig(rl=rl, **{k: typed(k, v) for k, v in recipe.items()})
+    cfg.dtype = DTYPES.get(cfg.dtype, cfg.dtype)
+    validate(cfg, processes=int(os.environ.get("WORLD_SIZE", "1")))     # torchrun sets it
+    return cfg
+
+
+def validate(cfg: TrainerConfig, processes: int) -> None:
+    """Refuse settings that cannot work.
+
+    Everything here can be known before the model and vLLM load.
+    """
+    def need(ok: bool, message: str) -> None:
+        if not ok:
+            raise ValueError(message)
+
+    validate_rl_config(cfg.rl)
+    dtypes = sorted(DTYPES.values())
+    need(cfg.dtype in dtypes, f"dtype must be one of {dtypes}, got {cfg.dtype!r}")
+    for name in ("log_interval", "eval_interval"):
+        every = getattr(cfg, name)
+        need((every or 0) >= 0, f"{name} must be 0 (never) or more, got {every}")
+
+    need(cfg.tensor_parallel_size == 1, "tensor_parallel_size above 1 is not built yet")
+    need(cfg.mode in ("colocated", "disaggregated"),
+         f"mode must be colocated or disaggregated, got {cfg.mode!r}")
+    if cfg.use_vllm:                                # else there is nothing to copy the weights to
+        ways = {"colocated": ("ipc", "disk"), "disaggregated": ("nccl", "disk")}[cfg.mode]
+        got = f"got {cfg.weight_sync_method!r}"
+        need(cfg.weight_sync_method in ways,
+             f"weight_sync_method is one of {ways} in mode {cfg.mode}, {got}")
+        need(cfg.weight_sync_method != "disk" or cfg.use_lora,
+             "weight_sync_method: disk saves the adapter, and without LoRA there is none")
+    if cfg.use_vllm and cfg.vllm_max_model_len:
+        # vLLM ends a response at this limit, and nothing would count it as cut off.
+        budgets = [cfg.rl.max_new_tokens]
+        if cfg.eval_use_vllm:
+            budgets += cfg.eval_max_new_tokens or []
+        prompt, response = cfg.max_prompt_tokens or 1, max(budgets)
+        need(prompt + response <= cfg.vllm_max_model_len,
+             f"vllm_max_model_len is {cfg.vllm_max_model_len}, too small for a prompt of {prompt} "
+             f"and a response of {response} tokens")
+    trainers, rollouts = cfg.trainer_gpus, cfg.rollout_gpus
+    both = f"got {trainers} and {rollouts}"
+    need(len(trainers) == len(rollouts), f"each trainer GPU has its own rollout GPU: {both}")
+    need(processes == len(trainers),
+         f"trainer_gpus {trainers} needs torchrun --nproc_per_node={len(trainers)}, "
+         f"got {processes} process{'es' if processes > 1 else ''}")
+    if cfg.mode == "colocated":
+        need(trainers == rollouts,
+             f"colocated needs the same trainer_gpus and rollout_gpus, {both}")
+    else:
+        need(not set(trainers) & set(rollouts),
+             f"disaggregated: trainer_gpus and rollout_gpus must not overlap, {both}")
+
+    need(len(cfg.train_sets) > 0, "env_name is empty: name the training set")
+    need(len(cfg.train_sets) == 1 or cfg.eval_envs, "several training sets: name the eval_envs")
+    scored = cfg.eval_envs or cfg.train_sets
+    sets = {"env_kwargs": cfg.train_sets, "eval_env_kwargs": scored, "eval_max_new_tokens": scored}
+    for key, names in sets.items():
+        value = getattr(cfg, key)
+        need(not isinstance(value, list) or len(value) == len(names),
+             f"{key} needs one entry for each of the sets {names}")
