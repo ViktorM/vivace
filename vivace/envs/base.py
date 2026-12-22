@@ -81,7 +81,8 @@ class Env(ABC):
         Default: numeric match on the extracted <answer> block. Envs whose
         ground truths are not plain numbers (LaTeX math) MUST override —
         float comparison scores every non-numeric answer as wrong.
-        Must agree with the correctness component of `reward_fn`.
+        What `reward_fn` pays as right must be right here too. This check may accept
+        more, as that of GSM8K does.
         """
         ans = extract_answer(response)
         return bool(ans) and answer_match(to_float(example.answer), to_float(ans))

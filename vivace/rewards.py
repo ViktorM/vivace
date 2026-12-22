@@ -442,6 +442,29 @@ def math_correct_batch(gts: list[str], preds: list[str]) -> list[bool]:
     return out
 
 
+# In "5-7" the minus sign follows a digit. So the last number there is 7 and not -7.
+_NUMBER_IN_TEXT = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?")
+
+
+def check_numbers(gts: list[str], preds: list[str]) -> list[bool]:
+    """Which answers are right in the test of GSM8K.
+
+    The answer is what stands in the <answer> block. If it has a \\boxed{}, only the last box
+    counts. Else it is right when all of it is the number, or when its last number is: "Sally spends
+    a total of $32." A model that learned on MATH writes such boxes and sentences.
+    """
+    boxes = [extract_boxed(pred) for pred in preds]
+    # str, because old files of saved answers hold the reference as a float.
+    boxes_right = math_correct_batch([str(gt) for gt in gts], [box or "" for box in boxes])
+    right = []
+    for gt, pred, box, box_right in zip(gts, preds, boxes, boxes_right):
+        numbers = _NUMBER_IN_TEXT.findall(pred)
+        last = numbers[-1].rstrip(",") if numbers else ""
+        text_right = answer_match(gt, pred) or answer_match(gt, last)
+        right.append(text_right if box is None else box_right)
+    return right
+
+
 def math_correctness_reward(
     responses: list[str], answers: list[str], cfg: RewardConfig = DEFAULT_REWARD_CONFIG
 ) -> list[float]:

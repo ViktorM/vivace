@@ -204,3 +204,19 @@ def test_gsm8k_hyphen_between_two_numbers_is_not_a_minus_sign():
     env = make_env("gsm8k")
     assert env.is_correct(_resp("Somewhere in the range 5-7, so 7"), _ex("7"))
     assert not env.is_correct(_resp("The range is 5-7"), _ex("-7"))
+
+
+def test_gsm8k_answers_of_a_list_keep_their_places():
+    """The answers with a box go to other processes, and their verdicts come back later."""
+    table = [
+        ("\\boxed{32}", "32", True),
+        ("She pays $32.", "32", True),
+        ("\\boxed{31}", "32", False),
+        ("31", "32", False),
+        ("\\boxed{\\frac{62}{2}}", "31", True),
+        ("31", "31", True),
+    ]
+    answers, references, verdicts = zip(*table)
+    env = make_env("gsm8k")
+    responses, examples = [_resp(a) for a in answers], [_ex(r) for r in references]
+    assert env.is_correct_batch(responses, examples) == list(verdicts)
