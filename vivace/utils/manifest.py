@@ -17,7 +17,7 @@ import time
 from dataclasses import asdict, is_dataclass
 from importlib import metadata
 
-from vivace.envs.revisions import DATASET_REVISIONS
+from vivace.envs.math import SETS
 
 _PACKAGES = ("vivace", "torch", "vllm", "transformers", "peft", "accelerate", "datasets",
              "tokenizers", "flash-attn", "math-verify", "fastokens", "numpy", "wandb")
@@ -64,7 +64,7 @@ def build_manifest(cfg, argv: list[str] | None = None) -> dict:
         "cuda": {"torch_cuda": torch.version.cuda,
                  "cudnn": torch.backends.cudnn.version() if torch.cuda.is_available() else None,
                  "gpus": gpus},
-        "dataset_revisions": dict(DATASET_REVISIONS),
+        "dataset_revisions": {s.repo: s.revision for s in SETS.values()},
         "env": {k: os.environ[k] for k in _ENV_KEYS if k in os.environ},
     }
 

@@ -296,13 +296,8 @@ vivace/                    # installable package
 ├── envs/                  # Benchmark wrappers behind a common Env interface
 │   ├── base.py            # Env ABC + Example, and the prompt
 │   ├── multiturn_base.py  # MultiTurnEnv, the interface for tool use (stub)
-│   ├── gsm8k.py           # GSM8K
-│   ├── math.py            # MATH (Hendrycks) and DeepMath-103K — train env
+│   ├── math.py            # The table of maths sets with their pinned revisions, and one class for all
 │   ├── math_python.py     # MATH with a Python tool (stub)
-│   ├── math500.py         # MATH-500 — held-out 500-problem eval
-│   ├── aime.py            # AIME 2024 / 2025 / 2026
-│   ├── matharena.py       # HMMT, BRUMO, SMT, CMIMC 2025-26 and SmallMath — eval
-│   ├── revisions.py       # pinned dataset revisions
 │   └── __init__.py        # ENV_REGISTRY + make_env + register_env
 ├── rewards.py             # Rule-based reward functions
 ├── rollout/               # Rollout backends
@@ -348,12 +343,17 @@ anything new.
 
 ## How to add a benchmark
 
-The most common way is inside the repo, when you are hacking on vivace:
+A maths set is one row in the table `SETS` in `vivace/envs/math.py`: the repository on the Hub, its revision,
+its split and the number of problems. After that `make_env`, the recipes and `vivace-eval` know its name. Its
+columns have to be called `problem` or `question`, and `answer` or `final_answer`. With other names the row
+also needs a `parse` function.
+
+Anything else is a class of its own. Inside the repo:
 
 1. Create `vivace/envs/my_bench.py` with a subclass of `Env` from `vivace/envs/base.py`.
 2. Implement `load_split()` and `reward_fn`. Override `format_prompt()` for another prompt than that of the
    maths sets, and `is_correct()` unless the answers are plain numbers.
-3. Add a row to `ENV_REGISTRY` in `vivace/envs/__init__.py`.
+3. Give it a name in `vivace/envs/__init__.py`: `ENV_REGISTRY["my_bench"] = MyBench`.
 4. Point a config at it.
 
 The other way is from your own package, when you have installed vivace with `pip install -e .`. Your env can

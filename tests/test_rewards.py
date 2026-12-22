@@ -1,12 +1,13 @@
 """Reward function tests."""
 
+import pytest
+
 from vivace.envs import Example, make_env
 from vivace.rewards import (
     DEFAULT_REWARD_CONFIG,
     RewardConfig,
     gsm8k_reward_batch,
     math_reward_batch,
-    math_reward_single,
     overlong_penalty_reward,
 )
 
@@ -69,15 +70,15 @@ def test_math_reward_batch_applies_penalty_when_enabled():
     assert abs((no_penalty - with_penalty) - 1.0) < 1e-6
 
 
-def test_math_reward_single_threads_through_kwargs():
-    """The single-response variant accepts and uses token kwargs."""
-
-    class _Ex:
-        answer = "42"
-
-    # With default cfg, kwargs are inert (overlong_penalty=0).
-    assert math_reward_single(r"\boxed{42}", _Ex()) == \
-        math_reward_single(r"\boxed{42}", _Ex(), response_token_count=1024, max_new_tokens=1024)
+@pytest.mark.parametrize("name, points", [("gsm8k", 3.25), ("math", 3.0)])
+def test_reward_fn_pays_one_response_like_a_list(name, points):
+    """GSM8K pays 0.25 more, for a whole number. The last of 1,024 tokens costs the full penalty."""
+    env = make_env(name, reward_overrides={"overlong_penalty": 1.0, "overlong_buffer_tokens": 256})
+    ex = Example("p", "7")
+    assert env.reward_fn(REAL, ex) == points
+    assert env.reward_fn(REAL, ex, response_token_count=1024, max_new_tokens=1024) == points - 1
+    totals, _ = env.reward_breakdown([REAL, REAL], [ex] * 2, [500, 1024], 1024)
+    assert totals == [points, points - 1]
 
 
 def test_gsm8k_reward_batch_components_sum_to_total():

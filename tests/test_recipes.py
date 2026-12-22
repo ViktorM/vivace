@@ -66,7 +66,7 @@ def said_at_the_top(path):
 def test_the_comments_at_the_top_of_a_recipe_are_true(path):
     """They hold products of several settings, and defaults that stand nowhere else in the file."""
     cfg = load_config(path)
-    rl, pays = cfg.rl, make_env(cfg.env_name)._reward_cfg
+    rl, pays = cfg.rl, make_env(cfg.env_name).reward_cfg
     passes, kept = rl.grad_accum_steps, rl.batch_size
     sampled = int(kept * rl.oversample_factor) if rl.adaptive_sampling else kept
     for_format = pays.strict_format_bonus + pays.soft_format_bonus + pays.xmlcount_max

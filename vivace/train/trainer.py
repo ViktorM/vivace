@@ -35,7 +35,6 @@ from vivace.algos.policy_gradient import (
 )
 from vivace.envs.base import Env, Example
 from vivace.envs import Env, make_env
-from vivace.envs.gsm8k import GSM8KEnv
 from vivace.rollout.hf_sampler import sample_responses
 from vivace.rollout.vllm_worker import VLLMRolloutWorker
 from vivace.rewards import extract_answer

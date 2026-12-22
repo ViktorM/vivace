@@ -82,7 +82,7 @@ def test_generate_does_not_use_compiled_layers():
 def test_gsm8k_example_id_is_stable_across_processes():
     import subprocess
     import sys
-    code = ("from vivace.envs.gsm8k import parse_gsm8k_row;"
+    code = ("from vivace.envs.math import parse_gsm8k_row;"
             "print(parse_gsm8k_row({'question': 'q?', 'answer': 'r #### 4'}).metadata['id'])")
     ids = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           env={"PYTHONHASHSEED": seed, "PATH": ""}).stdout.strip()

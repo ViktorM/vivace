@@ -41,6 +41,12 @@ class RewardConfig:
     overlong_penalty: float = 0.0
     overlong_buffer_tokens: int = 256
 
+    def __post_init__(self):
+        for name, value in vars(self).items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                # YAML reads 1e0 as text.
+                raise ValueError(f"reward_overrides: {name} must be a number, got {value!r}")
+
 
 DEFAULT_REWARD_CONFIG = RewardConfig()
 
@@ -253,21 +259,6 @@ def gsm8k_reward_batch(
         components["overlong"] = overlong_penalty_reward(response_token_counts, max_new_tokens, cfg)
     totals = [sum(c[i] for c in components.values()) for i in range(len(responses))]
     return (totals, components) if return_components else totals
-
-
-def gsm8k_reward_single(
-    response: str,
-    example,
-    response_token_count: int | None = None,
-    max_new_tokens: int | None = None,
-) -> float:
-    """Single-example variant for `Env.reward_fn`. Takes the full Example (only
-    `.answer` is used today); rationale in `Env.reward_fn`."""
-    tokens = [response_token_count] if response_token_count is not None else None
-    return gsm8k_reward_batch(
-        [response], [example.answer], DEFAULT_REWARD_CONFIG,
-        response_token_counts=tokens, max_new_tokens=max_new_tokens,
-    )[0]
 
 
 # =============================================================================
@@ -501,17 +492,3 @@ def math_reward_batch(
         components["overlong"] = overlong_penalty_reward(response_token_counts, max_new_tokens, cfg)
     totals = [sum(c[i] for c in components.values()) for i in range(len(responses))]
     return (totals, components) if return_components else totals
-
-
-def math_reward_single(
-    response: str,
-    example,
-    response_token_count: int | None = None,
-    max_new_tokens: int | None = None,
-) -> float:
-    """Single-example variant for `Env.reward_fn`. Hendrycks MATH / MATH-500 / AIME."""
-    tokens = [response_token_count] if response_token_count is not None else None
-    return math_reward_batch(
-        [response], [example.answer], DEFAULT_REWARD_CONFIG,
-        response_token_counts=tokens, max_new_tokens=max_new_tokens,
-    )[0]

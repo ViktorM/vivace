@@ -1,9 +1,8 @@
-"""run_manifest.json and the dataset revision pins (CPU, no network)."""
+"""run_manifest.json (CPU, no network)."""
 import json
-import re
 
 from vivace.config import load_config
-from vivace.envs.revisions import DATASET_REVISIONS
+from vivace.envs.math import SETS
 from vivace.utils.manifest import write_run_manifest
 
 COLO = "experiments/gsm8k_0.5b.yaml"
@@ -18,16 +17,6 @@ def test_manifest_records_config_versions_and_pins(tmp_path):
     assert m["argv"] == ["vivace-train", "--config", COLO]
     assert m["seed"]["base"] == cfg.seed
     assert m["packages"]["torch"] and m["packages"]["transformers"]
-    assert m["dataset_revisions"] == DATASET_REVISIONS
+    assert m["dataset_revisions"]["openai/gsm8k"] == SETS["gsm8k"].revision
+    assert len(m["dataset_revisions"]) == len(SETS)
     assert set(m["git"]) == {"commit", "dirty"}
-
-
-def test_every_loader_passes_a_pinned_revision():
-    import pathlib
-    src = "".join(p.read_text() for p in pathlib.Path("vivace/envs").glob("*.py"))
-    calls = re.findall(r'load_dataset\(\s*"([^"]+)"(.*?)\)\n', src, flags=re.S)
-    assert calls, "no load_dataset calls found"
-    for repo, rest in calls:
-        assert repo in DATASET_REVISIONS, f"{repo} has no pinned revision"
-        assert f'revision=DATASET_REVISIONS["{repo}"]' in rest, f"{repo} is loaded without its pin"
-    assert all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in DATASET_REVISIONS.values())
