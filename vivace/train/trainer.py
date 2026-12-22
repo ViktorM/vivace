@@ -29,7 +29,7 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 from vivace.algos.types import RLConfig, SFTConfig, validate_rl_config
 from vivace.algos.policy_gradient import (
     build_response_mask, compute_advantages, compute_token_logprobs,
-    compute_kl, compute_loss, rl_step, trim_shared_padding,
+    compute_kl, compute_loss, rl_step, takes_one_row, trim_shared_padding,
 )
 from vivace.envs.base import Env, Example
 from vivace.envs import Env, make_env
@@ -295,6 +295,8 @@ def _print_training_info(
     print(f"  Rollout devices: {_fmt_devices(rollout_devices)}")
     print(f"  Dtype:           {cfg.dtype}")
     print(f"  Compile:         {cfg.compile_model}")
+    one_row, why = takes_one_row(model, cfg.rl.train_without_padding)
+    print(f"  Padding:         {'removed' if one_row else 'kept'} in training ({why})")
     print(f"  Params:          {n_total / 1e6:.1f}M total, {n_trainable / 1e6:.1f}M trainable ({train_mode})")
     print(f"  Vocab:           {hf_config.vocab_size}")
     print(f"  Hidden:          {hf_config.hidden_size}")
@@ -1165,6 +1167,7 @@ class Trainer:
                             self.compiled_ref, full_ids, plen_mb, rl.temperature,
                             pad_token_id=self.tokenizer.pad_token_id,
                             response_lengths=response_lengths,
+                            train_without_padding=rl.train_without_padding,
                         )
                     else:
                         with self._inner_model.disable_adapter():
@@ -1173,6 +1176,7 @@ class Trainer:
                                 self.compiled_model, full_ids, plen_mb, rl.temperature,
                                 pad_token_id=self.tokenizer.pad_token_id,
                                 response_lengths=response_lengths,
+                                train_without_padding=rl.train_without_padding,
                             )
                             self.compiled_model.train()
 
