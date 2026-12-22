@@ -9,10 +9,11 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FROM_THE_SHELL = ("RANK", "LOCAL_RANK", "WORLD_SIZE", "WANDB_MODE")  # not wanted in the children
 
 
-def run_on_cpu(command, folder, n_processes=1, seconds=90, **more_env):
+def run_on_cpu(command, folder, n_processes=1, seconds=180, **more_env):
     """Runs `python <command>`. With several processes, each one gets its rank as torchrun gives it.
 
     If a process fails or takes too long, the assertion shows the last lines of all of them.
+    The limit is generous: a run of these tests needs 8 seconds, and up to 45 on a very busy machine.
     """
     env = {k: v for k, v in os.environ.items() if k not in FROM_THE_SHELL}
     env.update(
@@ -40,11 +41,12 @@ def run_on_cpu(command, folder, n_processes=1, seconds=90, **more_env):
                     start_new_session=True,  # so that it can be stopped with its own children
                 )
             )
+    errors = ""
     try:
         for process in processes:
             process.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        pass  # it is stopped below, and then the assertion fails
+    except subprocess.TimeoutExpired:  # it is stopped below, and then the assertion fails
+        errors = f"\nstopped, because it had not ended after {seconds} seconds"
     finally:
         for process in processes:
             try:
@@ -52,7 +54,6 @@ def run_on_cpu(command, folder, n_processes=1, seconds=90, **more_env):
             except ProcessLookupError:
                 pass  # the usual case: everything has ended by itself
             process.wait()
-    errors = ""
     for rank, log in enumerate(logs):
         with open(log) as f:
             errors += f"\n---- process {rank}, exit code {processes[rank].returncode}:\n"
