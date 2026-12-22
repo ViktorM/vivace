@@ -134,13 +134,15 @@ class _Worker:
 
 
 def _rollout_microbatches(seed):
-    from vivace.train.trainer import Trainer
+    from tests.test_updates_per_call import plain_values_of_the_real_init
+    from vivace.train.trainer import Trainer, TrainerConfig
 
     rl = RLConfig(loss_type="grpo", adv_type="grpo", batch_size=1, group_size=2,
                   grad_accum_steps=2, adaptive_sampling=True, oversample_factor=2.0,
                   kl_coef=0.0, max_new_tokens=16)
     t = object.__new__(Trainer)                 # rollout_phase only; no model, no GPU, no vLLM
-    t.cfg = types.SimpleNamespace(rl=rl)
+    t.cfg, t.step = TrainerConfig(rl=rl, num_steps=1), 0
+    t.__dict__.update(plain_values_of_the_real_init(t.cfg))
     t.rl_cfg = rl
     t.device = torch.device("cpu")
     t.tokenizer, t.env, t.rollout_worker = _Tokenizer(), _Env(), _Worker()

@@ -61,6 +61,10 @@ class RLConfig:
     grad_clip: float = 1.0
     grad_accum_steps: int = 4
     optim_epochs: int = 2          # RLOO: validate_rl_config forces 1
+    # How many updates one vLLM call writes the responses for. With 2, one call writes twice the
+    # responses, and the model trains on one half of them after the other. The second half is then
+    # one update older than the weights it trains. `vllm_max_num_seqs` should hold the whole call.
+    updates_per_call: int = 1
 
     # --- LR schedule (post-warmup cosine) ---
     eta_min_ratio: float = 0.2     # cosine floor as fraction of peak lr (peak * ratio = eta_min)
@@ -174,6 +178,9 @@ def validate_rl_config(cfg: RLConfig) -> None:
     # all samples (rloo already raises in compute_advantages; grpo/dr_grpo didn't).
     if cfg.group_size < 2:
         raise ValueError(f"group_size must be >= 2, got {cfg.group_size}")
+
+    if not isinstance(cfg.updates_per_call, int) or cfg.updates_per_call < 1:
+        raise ValueError(f"updates_per_call must be an integer >= 1, got {cfg.updates_per_call!r}")
 
     # Fail here, not after model load + vLLM boot + baseline eval.
     if cfg.loss_type not in {"grpo", "dr_grpo", "dapo", "gspo", "cispo", "rloo", "dg", "dg_cispo"}:
