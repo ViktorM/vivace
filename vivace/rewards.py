@@ -253,6 +253,10 @@ def gsm8k_reward_single(
 # real wall-clock at eval time over 30–500 problems.
 
 _PURE_NUM_RE = re.compile(r"^[-+]?\d+(?:\.\d+)?$")
+# $, \( or \[ or \boxed. The \\[2pt] between two rows of a matrix is no delimiter.
+_OWN_DELIMITERS = re.compile(r"\$|(?<!\\)\\[(\[]|\\boxed")
+# Punctuation before a delimiter: "$\frac{1}{2}.$" would be read as text. LaTeX's blank "\," stays.
+_STOP_BEFORE_DELIMITER = re.compile(r"(?<!\\)[.,;]\s*(?=\$|\\\)|\\\])")
 
 
 def _math_correct(gt: str, pred: str, tol: float = 1e-6) -> bool:
@@ -266,7 +270,8 @@ def _math_correct(gt: str, pred: str, tol: float = 1e-6) -> bool:
     """
     if not gt or not pred:
         return False
-    gt_s, pred_s = gt.strip(), pred.strip()
+    # A few MATH references end with a full stop or a comma: "-\frac{5}{3}."
+    gt_s, pred_s = gt.strip().rstrip(".,;"), pred.strip()
     if _PURE_NUM_RE.match(gt_s) and _PURE_NUM_RE.match(pred_s):
         # Decimal, not float: integers past 2**53 must not round onto each other.
         return abs(Decimal(gt_s) - Decimal(pred_s)) < Decimal(str(tol))
@@ -274,13 +279,16 @@ def _math_correct(gt: str, pred: str, tol: float = 1e-6) -> bool:
         from math_verify import parse, verify
 
         def _parse(s: str):
-            # math_verify's extraction expects delimited math ($...$, \boxed{}),
-            # but our inputs (dataset ground truths, <answer> contents) are BARE
-            # LaTeX, where extraction misfires: \sqrt{2} -> [] and 2\sqrt{3} ->
-            # [2] (leading-number grab). Wrap in $...$ first; fall back to a
-            # bare parse for input that already carries its own delimiters.
-            parsed = parse(f"${s}$")
-            return parsed if parsed else parse(s)
+            # math_verify's extraction expects delimited math ($...$, \boxed{}).
+            # Dataset ground truths and most <answer> contents are BARE LaTeX,
+            # where extraction misfires: \sqrt{2} -> [] and 2\sqrt{3} -> [2]
+            # (leading-number grab). So they are wrapped in $...$.
+            # Input with its own delimiters is read as it is: a box first, else
+            # the last formula or number. Wrapped once more, all of
+            # "\(x\) is \(4\)" would be read as one formula, which equals nothing.
+            # It is wrapped only if that finds nothing ("\$3.54").
+            own = parse(_STOP_BEFORE_DELIMITER.sub("", s)) if _OWN_DELIMITERS.search(s) else []
+            return own or parse(f"${s}$")
 
         return bool(verify(_parse(gt_s), _parse(pred_s)))
     except Exception:
