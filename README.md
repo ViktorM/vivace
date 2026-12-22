@@ -301,7 +301,7 @@ vivace/                    # installable package
 ├── train/
 │   └── trainer.py         # The orchestrator
 ├── eval/
-│   └── runner.py          # pass@1, maj@k, pass@k
+│   └── runner.py          # pass@1, maj@k
 ├── utils/
 │   ├── stats.py           # TrainingStats + plots
 │   ├── logging.py         # wandb wrapper, console logger
@@ -313,7 +313,7 @@ vivace/                    # installable package
 │   ├── checkpointing.py   # stubs (only the final adapter is saved)
 │   └── distributed.py     # init, ranks, barriers, metric reduction
 ├── configs/               # recipes of older experiments
-└── scripts/               # train (vivace-train), plot, bench_eval; sft/eval are stubs
+└── scripts/               # train (vivace-train), plot; sft/eval are stubs
 experiments/               # the recipes (YAML)
 tests/                     # pytest unit tests + GPU scripts: weight sync, vLLM↔HF probe, run compare
 tools/                     # launch scripts, seed tables, plots, re-scoring

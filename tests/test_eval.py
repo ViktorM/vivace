@@ -8,7 +8,7 @@ ground truth as wrong regardless of the response.
 from vivace.envs.base import Example
 from vivace.envs.gsm8k import GSM8KEnv
 from vivace.envs.math500 import MATH500Env
-from vivace.eval.runner import evaluate_model, maj_at_k, pass_at_k
+from vivace.eval.runner import evaluate_model, maj_at_k
 
 
 def _resp(answer: str) -> str:
@@ -49,14 +49,7 @@ def test_gsm8k_is_correct_numeric_tolerance():
     assert not env.is_correct("no tags", _ex("72"))
 
 
-# --- pass@k / maj@k -----------------------------------------------------------
-
-def test_pass_at_k_uses_env_verifier():
-    env = MATH500Env()
-    samples = [_resp("1"), _resp("\\sqrt{2}")]
-    assert pass_at_k([samples], [_ex("\\sqrt{2}")], env, k=2) == 1.0
-    assert pass_at_k([samples], [_ex("\\sqrt{2}")], env, k=1) == 0.0
-
+# --- maj@k --------------------------------------------------------------------
 
 def test_maj_at_k_merges_numeric_formatting_variants():
     env = GSM8KEnv()

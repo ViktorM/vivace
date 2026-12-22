@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import torch
 from transformers import AutoModelForCausalLM, BatchEncoding, Qwen2Config
 
-from vivace.eval.runner import _eval_generate_hf, _sample_generate_hf
+from vivace.eval.runner import _eval_generate_hf
 from vivace.rollout.hf_sampler import sample_responses
 from vivace.train.trainer import compile_layers
 
@@ -76,8 +76,6 @@ def test_generate_does_not_use_compiled_layers():
     before = compiled["calls_captured"]
     _sample(model, 1)
     _eval_generate_hf(model, _Tok(), PROMPTS, env, batch_size=3, max_new_tokens=4, device="cpu")
-    _sample_generate_hf(model, _Tok(), PROMPTS, env, k=2, max_new_tokens=4, temperature=1.0,
-                        top_p=1.0, device="cpu")
     assert compiled["calls_captured"] == before, "generate() compiled code of its own"
 
 
