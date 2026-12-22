@@ -42,7 +42,7 @@ The designs vary along three axes:
 
 Each subsection describes one framework along the three axes.
 
-### slime (ByteDance, Megatron-LM + SGLang)
+### slime (THUDM / Z.ai, Megatron-LM + SGLang)
 
 - **Architecture.** There are three cleanly separated services. Training
   (Megatron), inference (SGLang) and a router run as independent processes.
@@ -205,7 +205,7 @@ Our implementation is Pattern A: the trainer process and the vLLM subprocess
 share an NCCL group. In it, the sender and the receiver of a broadcast **must
 be running at the same time**, because NCCL collective operations are
 synchronous rendezvous points. If only one side has entered
-`dist.broadcast(...)`, it blocks until the other side arrives.
+`comm.broadcast(...)`, it blocks until the other side arrives.
 
 In our architecture:
 
@@ -225,7 +225,7 @@ sender_broadcast_loop(...)                  # never reached
 ```
 
 The worker enters `receiver_broadcast_loop` inside `collective_rpc` and calls
-`dist.broadcast(...)`. There it blocks and waits for the trainer to send. The
+`comm.broadcast(...)`. There it blocks and waits for the trainer to send. The
 trainer is blocked in `collective_rpc` and waits for the worker to finish.
 **This is a deadlock.**
 
@@ -242,7 +242,7 @@ receiver_thread = threading.Thread(target=_trigger_receiver, daemon=True)
 receiver_thread.start()
 
 # main thread runs the sender — rendezvouses with the worker per broadcast
-sender_broadcast_loop(self.model, specs, group=..., src_rank=0)
+sender_broadcast_loop(self.model, specs, comm=..., src_rank=0)
 
 receiver_thread.join()   # worker returned from collective_rpc by now
 ```
@@ -254,11 +254,11 @@ trainer main thread:           trainer receiver thread:              vLLM worker
 ─────────────────────────      ─────────────────────────────        ────────────────────────────
 thread.start() ─────────────▶  (thread begins)
                                collective_rpc(receiver_fn) ────▶    enters receiver_broadcast_loop
-sender_broadcast_loop:                                              dist.broadcast #1 (blocks)
-  dist.broadcast #1 ◀══════════════ NCCL rendezvous ══════════════▶ dist.broadcast #1 (completes)
-  dist.broadcast #2 ◀══════════════ NCCL rendezvous ══════════════▶ dist.broadcast #2
+sender_broadcast_loop:                                              comm.broadcast #1 (blocks)
+  comm.broadcast #1 ◀══════════════ NCCL rendezvous ══════════════▶ comm.broadcast #1 (completes)
+  comm.broadcast #2 ◀══════════════ NCCL rendezvous ══════════════▶ comm.broadcast #2
   ...                                                               ...
-  dist.broadcast #N ◀══════════════ NCCL rendezvous ══════════════▶ dist.broadcast #N
+  comm.broadcast #N ◀══════════════ NCCL rendezvous ══════════════▶ comm.broadcast #N
                                                                     returns from receiver_broadcast_loop
                                collective_rpc returns ◀─────────    (worker back in idle loop)
 thread.join() ←────────────────(thread ends)
@@ -284,7 +284,7 @@ thread.join() ←────────────────(thread ends)
 ### Why the GIL does not get in the way
 
 Python's GIL (the lock that lets only one thread run Python code at a time)
-does not hurt us here. `dist.broadcast` and `collective_rpc` both release the
+does not hurt us here. `comm.broadcast` and `collective_rpc` both release the
 GIL while they wait on I/O or NCCL. So the main thread makes real progress in
 `sender_broadcast_loop` while the receiver thread is parked in
 `collective_rpc`.
@@ -389,10 +389,12 @@ On success you should see this output:
 [trainer] spawning vLLM on GPU 1...
 [trainer] rendezvous at localhost:NNNNN, world_size=2
 [trainer] worker init result: ['worker ready on cuda:0']
-[trainer] sending: [42.0, 3.14]
-[worker] received: [42.0, 3.14]
+[trainer] sending: [42.0, 3.14, -8.125, 1e-06]
+[worker] received: [42.0, 3.140000104904175, -8.125, 9.999999974752427e-07]
 OK — NCCL comm works
 ```
+
+The received numbers differ in the last digits, because they were sent as float32.
 
 The worker prints its device as `cuda:0` because `CUDA_VISIBLE_DEVICES` is
 remapped in the vLLM subprocess. Physically it is GPU 1.

@@ -54,8 +54,8 @@ The block below lists every option with its default.
 ```yaml
 profiling:
   enabled: false          # master switch (default: false)
-  start_step: 5           # first step to profile (skip JIT/allocator warmup)
-  end_step: 8             # last step to profile (exclusive)
+  start_step: 5           # the profiler's warmup step; the steps after it are recorded
+  end_step: 8             # the trace is written here; the last recorded step is the one before
   record_shapes: true     # log tensor shapes per operator
   profile_memory: true    # track CUDA memory allocations
   with_stack: false       # capture Python call stacks (expensive, ~2x slower)

@@ -87,9 +87,10 @@ trainer's weights, LoRA and Adam state sit next to vLLM's `gpu_memory_utilizatio
 The shipped values of `gpu_memory_utilization` are:
 
 - 0.7 for 0.5B colocated.
-- 0.65 for 1.5B colocated with DDP on 2×4090. At 0.7 the run goes out of memory in `merge_adapter` once the
-  desktop takes 2.4 GB.
-- 0.5 for 3B colocated with DDP. During sync, 5.8 GB of weights sit in both the trainer and vLLM.
+- 0.65 for 1.5B colocated with DDP on 2×4090. At 0.7 the run went out of memory in the weight sync once the
+  desktop took 2.4 GB.
+- 0.42 for 3B colocated with DDP. While vLLM is awake, 5.8 GB of weights sit in both the trainer and vLLM. At
+  0.5 the run went out of memory at `wake_up` on the GPU that also held the desktop.
 - 0.8 for every disaggregated yaml.
 
 Two more rules apply:
