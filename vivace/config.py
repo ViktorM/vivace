@@ -9,55 +9,42 @@ from vivace.algos.types import RLConfig
 
 @dataclass
 class TrainerConfig:
-    """Trainer orchestration config. RL-math hyperparameters live in the nested
-    `rl: RLConfig` (vivace/algos/types.py) so `rl_step` consumes it directly and
-    infrastructure (model loading, device placement, logging) stays out of the algorithm.
+    """Everything around the algorithm: model, data, GPUs, evaluation, logging.
+
+    The algorithm's own settings are in `rl`: RLConfig in vivace/algos/types.py.
     """
 
     # ----- what to train -----
     model_name: str = "Qwen/Qwen2.5-0.5B"
-    # Train env(s). Single string (existing configs) or list (mix corpora —
-    # train splits concatenated, uniform sampling). All training envs must
-    # share format_prompt + reward_fn (true within the math family).
+    # The problems and their reward, a name in vivace/envs. A list mixes several sets. Then the
+    # first one writes the prompt of every problem and scores every response.
     env_name: str | list[str] = "gsm8k"
-    # Constructor kwargs forwarded to the train env(s). Lets yaml specify
-    # reward_overrides etc. directly without baking a named preset in code:
-    #   env_kwargs: {reward_overrides: {overlong_penalty: 1.0}}
-    # When env_name is a list, env_kwargs must be a list[dict] of matching length.
+    # Settings of that env, e.g. {reward_overrides: {overlong_penalty: 1.0}}. With several sets a
+    # list has one entry for each.
     env_kwargs: dict | list[dict] | None = None
-    # Eval env(s). One or many; each runs every eval cycle, logged under
-    # `eval/{env_name}/...` in wandb. None → defaults to [env_name] when
-    # env_name is a single string (backward-compat); must be set explicitly
-    # when env_name is a list.
+    # Problem sets to score, each charted as eval/<name>/... None: the training env.
     eval_envs: list[str] | None = None
-    # Per-eval-env constructor kwargs (parallel list to eval_envs); None → vanilla
-    # envs. Set only when an eval env needs custom reward params.
+    # These two have one entry for each of the sets to score. A set can need a larger token budget
+    # than training: at 256 tokens AIME reads as 0%.
     eval_env_kwargs: list[dict] | None = None
-    # Per-eval-env generation budget (parallel list to eval_envs); None → rl.max_new_tokens
-    # everywhere. For evals needing more than the training budget: train gsm8k at
-    # max_new=256, eval AIME at 4096 — its chain-of-thought truncated at 256 reads as 0%.
-    eval_max_new_tokens: list[int] | None = None
+    eval_max_new_tokens: list[int] | None = None    # None: rl.max_new_tokens for every set
+    # A label for charts. What is trained follows from rl.loss_type and rl.adv_type.
     algo_name: str = "grpo"
 
-    # ----- execution mode -----
-    mode: str = "colocated"          # "colocated" | "disaggregated"
+    # ----- GPUs -----
+    # colocated: trainer and vLLM take turns on one GPU.
+    # disaggregated: every trainer has a second GPU for its vLLM.
+    mode: str = "colocated"
+    # One entry for each process that torchrun starts.
     trainer_gpus: list[int] = field(default_factory=lambda: [0])
     rollout_gpus: list[int] = field(default_factory=lambda: [0])
-    # Tensor parallelism within a single inference backend instance (vLLM today,
-    # possibly SGLang later). v1 supports only 1.
-    tensor_parallel_size: int = 1
 
-    # ----- model dtype + compilation -----
-    dtype: str = "bfloat16"          # bfloat16 | float16 | float32
-    # HF attention implementation: "flash_attention_2" (default — sm_80+, requires
-    # flash-attn package), "sdpa" (torch built-in, falls back to math kernel with
-    # 4D masks), or "eager" (slowest, materializes full attention scores tensor).
-    # Override via --set attn_implementation=eager for FA2-off ablation runs.
+    # ----- the model -----
+    dtype: str = "bfloat16"                         # bfloat16 | float16 | float32
+    # Or sdpa, which needs no extra package, or eager, the slowest.
     attn_implementation: str = "flash_attention_2"
-    compile_model: bool = False      # torch.compile — can break generate(), off by default
-    # Gradient checkpointing: trades ~30% step-time for ~50% peak activation memory.
-    # Required for 1.5B + LoRA on a single 4090 with long sequences (math). Calls
-    # HF's `gradient_checkpointing_enable(use_reentrant=False)` after PEFT wrap.
+    compile_model: bool = False                     # torch.compile
+    # Half the memory of the activations for about 30% more time a step.
     gradient_checkpointing: bool = False
 
     # ----- LoRA -----
@@ -67,68 +54,56 @@ class TrainerConfig:
     lora_dropout: float = 0.0
     lora_target_modules: tuple = ("q_proj", "k_proj", "v_proj", "o_proj")
 
-    # ----- training loop orchestration -----
+    # ----- training -----
     num_steps: int = 500
-    use_vllm: bool = True
-    gpu_memory_utilization: float = 0.4  # vLLM's GPU share; shipped: 0.8 disagg, 0.5-0.7 colo (vLLM sleeps during train)
-    enforce_eager: bool = False          # disable CUDA graphs in vLLM (safer for weight updates, slower)
-    vllm_max_model_len: int | None = None   # cap vLLM's context window. None → use model default (huge for Qwen3.5)
-    vllm_max_num_seqs: int | None = None    # cap vLLM's concurrent-decode count. Qwen3.5 needs this to fit Mamba cache.
-
-    # ----- RL hyperparameters (algorithm, optimizer, clipping, generation, adaptive sampling/LR) -----
-    # Canonical home; the trainer reads them as cfg.rl.X.
+    seed: int = 42
+    # Drop training problems with a longer prompt. One outlier in a pass can decide whether the pass
+    # fits in memory. None: keep all. Eval sets are never cut.
+    max_prompt_tokens: int | None = None
+    # True only if some trained weight can stay unused in a forward pass. LoRA on attention layers
+    # always uses all.
+    find_unused_parameters: bool = False
     rl: RLConfig = field(default_factory=RLConfig)
 
-    # ----- SFT warmup (stub) -----
-    sft_warmup: bool = False
-    sft_warmup_steps: int = 0
-
-    # ----- eval -----
-    eval_n: int = 500               # number of eval examples; <=0 = full eval set
-    eval_batch_size: int = 32        # batch size for eval generation
-    eval_use_vllm: bool = True       # use vLLM for eval when available (much faster)
-    eval_gpus: list[int] = field(default_factory=list)  # inert: TODO stub in __init__; eval reuses the rollout worker
-
-    # ----- training-data filter -----
-    # Drop training prompts whose tokenized length exceeds this. Bounds the
-    # worst-case forward-pass logits allocation under prompt-length variance
-    # (e.g. MATH has p99=707 vs p50=60 — one outlier in a microbatch tips the
-    # GPU budget). Eval data is never filtered. None = no filter.
-    max_prompt_tokens: int | None = None
-
-    # ----- logging -----
-    wandb_project: str = "vivace"
-    wandb_run_name: str | None = None
-    # wandb group = aggregation bucket: set once in the YAML, vary --seed and
-    # --run-dir per launch, and the seeds plot grouped in the UI.
-    wandb_group: str | None = None
-    log_interval: int = 1           # print and log every N steps; 0 = never
-    eval_interval: int = 50         # score every N steps; 0 = only before and after training
-    checkpoint_interval: int = 100  # inert stub; only final_model is saved
-    run_dir: str = "runs/default"
-
-    # ----- profiling -----
-    profiling: dict | None = None    # maps to ProfilingConfig; None = disabled
-
-    # ----- weight sync -----
-    # "nccl": GPU->GPU broadcast via vLLM collective_rpc (default; disaggregated only).
-    #         Full FT and LoRA (merge-broadcast-unmerge).
-    # "ipc":  colocated only; vLLM aliases the trainer's buffers via CUDA IPC handles
-    #         taken once at init, so each sync is one same-device copy.
-    # "disk": LoRA adapter save + vLLM LoRARequest reload (slow debugging fallback).
+    # ----- vLLM -----
+    # False: sample with the trainer's own model. That is slow, and for tests.
+    use_vllm: bool = True
+    # vLLM's share of its GPU: 0.8 when it is alone there. When it takes turns with the trainer, the
+    # recipes have 0.65 to 0.7, and 0.42 for the 3B model on 24 GB.
+    gpu_memory_utilization: float = 0.4
+    enforce_eager: bool = False                     # no CUDA graphs: slower, starts faster
+    # The longest prompt + response. None: the model's own limit, which is often too large.
+    vllm_max_model_len: int | None = None
+    vllm_max_num_seqs: int | None = None            # responses that vLLM writes at the same time
+    # How the trained weights get into vLLM. ipc: on one GPU (colocated). nccl: from GPU to GPU
+    # (disaggregated). disk: as an adapter in a folder, and vLLM applies it (either mode, LoRA only,
+    # slower).
     weight_sync_method: str = "nccl"
-    # Disk-sync adapter location. None → /dev/shm/vivace_sync_<run_basename> (tmpfs,
-    # ~10× faster than NVMe for the small adapter files; each step overwrites, so
-    # persistence is moot), or run_dir/adapter_sync when /dev/shm isn't a directory.
-    # Set a regular path to keep the adapter on disk for inspection.
+    # The folder of `disk`. None: /dev/shm/vivace_sync_<name of run_dir>, which is in memory.
     weight_sync_disk_path: str | None = None
 
-    # ----- DDP -----
-    # True only when some trainable param can skip a forward (LoRA on `embed_tokens`
-    # with conditional paths, full-FT with frozen layer ranges). LoRA on attention/MLP
-    # projections touches every adapter each forward, so False — and skips the per-step
-    # graph traversal True adds. DDP warns at runtime if True finds no unused params.
-    find_unused_parameters: bool = False
+    # ----- evaluation -----
+    eval_n: int = 500                               # problems of each set; 0 or less: all of them
+    # Every so many steps. 0: only before and after training. Steps count from 0, so the
+    # evaluation "50" comes after 51 steps. The last one has the number num_steps.
+    eval_interval: int = 50
+    eval_batch_size: int = 32                       # only without vLLM
+    eval_use_vllm: bool = True
 
-    # ----- misc -----
-    seed: int = 42
+    # ----- what is written -----
+    run_dir: str = "runs/default"
+    # Print and chart every so many steps. 0: never.
+    log_interval: int = 1
+    wandb_project: str = "vivace"
+    wandb_run_name: str | None = None               # None: the name of run_dir
+    # The same for all seeds of a recipe: W&B plots them together.
+    wandb_group: str | None = None
+    # The settings of ProfilingConfig in vivace/utils/profiling.py. None: off.
+    profiling: dict | None = None
+
+    # ----- without effect: places for work that is still to come -----
+    checkpoint_interval: int = 100                  # utils/checkpointing.py; now only final_model
+    sft_warmup: bool = False                        # algos/sft.py
+    sft_warmup_steps: int = 0
+    eval_gpus: list[int] = field(default_factory=list)      # a vLLM of its own for the evaluation
+    tensor_parallel_size: int = 1                   # several GPUs for one vLLM; only 1 works
