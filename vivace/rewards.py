@@ -14,9 +14,12 @@ Entry points: `gsm8k_reward_batch` (five components) and `math_reward_batch`
 
 from __future__ import annotations
 
+import ctypes
 import math
 import os
 import re
+import signal
+import sys
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Optional
@@ -305,6 +308,18 @@ def _warm_worker():
     import math_verify  # noqa: F401
 
 
+def _start_worker():
+    """What each worker does first."""
+    if sys.platform == "linux":
+        # Linux ends the worker together with the run, even when the run is killed. (To be exact:
+        # with the thread that started the worker, and here that is always the main thread.)
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # 1 is PR_SET_PDEATHSIG
+    # Ctrl-C reaches every process in the terminal. The run answers it and ends its workers, so
+    # their error messages do not hide its own.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _warm_worker()
+
+
 def _make_pool():
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
@@ -316,7 +331,7 @@ def _make_pool():
     return ProcessPoolExecutor(
         max_workers=min(8, os.cpu_count() or 1),
         mp_context=mp.get_context("fork"),
-        initializer=_warm_worker,
+        initializer=_start_worker,
     )
 
 
@@ -365,6 +380,9 @@ def _verify_in_pool(pairs: list[tuple[str, str]]) -> list[bool]:
             else:
                 bad = pairs[left.pop(0)]
                 print(f"[reward] no verdict, so it counts as wrong: {bad!r:.300}", flush=True)
+        except BaseException:  # Ctrl-C: the run does not wait for the pairs that are left
+            _restart_verify_pool()
+            raise
     return out
 
 

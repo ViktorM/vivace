@@ -2,12 +2,14 @@
 
 The LaTeX answers of a step are compared in a few worker processes. A worker can hang, or be killed
 because the comparison takes too much memory. Neither may stop the run, and no such answer may be
-compared inside the trainer itself.
+compared inside the trainer itself. And when the run is stopped, its workers end with it.
 """
 
 import multiprocessing
 import os
 import signal
+import subprocess
+import sys
 import threading
 import time
 
@@ -17,6 +19,7 @@ import math_verify  # noqa: F401
 import pytest
 
 import vivace.rewards as rewards
+from tests.cpu_process import REPO
 
 TRAINER = os.getpid()  # a worker is a copy of this process and keeps this number
 
@@ -66,3 +69,60 @@ def test_workers_that_die_between_two_calls_cost_no_reward(monkeypatch):
     while not pool._broken:  # until the pool has noticed
         time.sleep(0.01)
     assert rewards.math_correct_batch(answers, answers) == [True] * 6
+
+
+A_RUN = r"""
+import signal, time
+import math_verify                      # the workers are copies: they need not load it again
+import vivace.rewards as rewards
+
+def compare_for_long(reference, answer):
+    time.sleep(1000)
+
+HALF = r"\frac{1}{2}"
+signal.signal(signal.SIGINT, signal.default_int_handler)    # a shell can switch Ctrl-C off
+rewards.warm_verify_pool()
+print("ready", flush=True)
+"""
+TRAINS = "time.sleep(1000)"
+CHECKS = """
+rewards._math_correct = compare_for_long
+rewards.math_correct_batch([HALF] * 20, [HALF] * 20)
+"""
+
+
+def ctrl_c(run):
+    """In a terminal it reaches the run and its workers."""
+    os.killpg(run.pid, signal.SIGINT)
+
+
+def killed(run):
+    """`kill -9`, or Linux when the memory runs out: only the run itself."""
+    run.kill()
+
+
+@pytest.mark.parametrize("doing", [TRAINS, CHECKS], ids=["trains", "checks"])
+@pytest.mark.parametrize("stop", [ctrl_c, killed])
+def test_the_workers_end_with_the_run(doing, stop):
+    run = subprocess.Popen(
+        [sys.executable, "-c", A_RUN + doing],
+        cwd=REPO,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,  # a group of its own, as in a terminal
+    )
+    try:
+        assert run.stdout.readline() == "ready\n"
+        time.sleep(0.5)
+        stop(run)
+        # The workers hold the same pipes, so this returns when the last of them has ended.
+        _, errors = run.communicate(timeout=15)
+    except subprocess.TimeoutExpired:
+        pytest.fail("a process of the run is still there after 15 s")
+    finally:
+        try:
+            os.killpg(run.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # the usual case: everything has ended by itself
+    assert errors.count("Traceback") <= 1, f"the workers print errors too:\n{errors}"
