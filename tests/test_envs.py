@@ -7,7 +7,7 @@ MathArena sets are CC BY-NC-SA, so none of their problems are copied here).
 import datasets
 import pytest
 
-from vivace.envs import make_env
+from vivace.envs import ENV_REGISTRY, Env, Example, make_env
 from vivace.envs.math import parse_deepmath_row
 from vivace.envs.matharena import parse_matharena_row
 from vivace.envs.revisions import DATASET_REVISIONS
@@ -167,3 +167,22 @@ def test_every_problem_set_gets_its_own_settings():
     trained, scored = Trainer._build_envs(TrainerConfig(**two, env_kwargs=deep))
     assert [env.corpus for env in trained] == ["deepmath"] * 2, "one block is for all sets"
     assert scored[1][1].corpus == "hendrycks", "and not for the evaluation"
+
+
+# --- The prompt ---------------------------------------------------------------
+
+def test_every_set_and_an_env_of_your_own_ask_in_the_same_words():
+    """All runs so far used these words. With other words, results cannot be compared."""
+
+    class Own(Env):
+        def load_split(self, split):
+            return []
+
+        @property
+        def reward_fn(self):
+            return lambda response, example: 0.0
+
+    words = ("Respond in the following format:\n<think>\n...\n</think>\n<answer>\n...\n</answer>\n"
+             "\nProblem: 1 + 1?\n")
+    envs = [Own(), *(make_env(name) for name in ENV_REGISTRY)]
+    assert {env.format_prompt(Example("1 + 1?", "2")) for env in envs} == {words}

@@ -294,7 +294,7 @@ vivace/                    # installable package
 │   ├── policy_gradient.py # Composable PG zoo (GRPO, Dr.GRPO, DAPO, GSPO, RLOO, CISPO)
 │   └── sft.py             # Optional SFT warmup (stub)
 ├── envs/                  # Benchmark wrappers behind a common Env interface
-│   ├── base.py            # Env ABC + Example
+│   ├── base.py            # Env ABC + Example, and the prompt
 │   ├── multiturn_base.py  # MultiTurnEnv, the interface for tool use (stub)
 │   ├── gsm8k.py           # GSM8K
 │   ├── math.py            # MATH (Hendrycks) and DeepMath-103K — train env
@@ -302,7 +302,6 @@ vivace/                    # installable package
 │   ├── math500.py         # MATH-500 — held-out 500-problem eval
 │   ├── aime.py            # AIME 2024 / 2025 / 2026
 │   ├── matharena.py       # HMMT, BRUMO, SMT, CMIMC 2025-26 and SmallMath — eval
-│   ├── math_prompt.py     # shared math prompt
 │   ├── revisions.py       # pinned dataset revisions
 │   └── __init__.py        # ENV_REGISTRY + make_env + register_env
 ├── rewards.py             # Rule-based reward functions
@@ -352,8 +351,8 @@ anything new.
 The most common way is inside the repo, when you are hacking on vivace:
 
 1. Create `vivace/envs/my_bench.py` with a subclass of `Env` from `vivace/envs/base.py`.
-2. Implement `load_split()`, `format_prompt()` and `reward_fn`. Override `is_correct()` unless the answers are
-   plain numbers.
+2. Implement `load_split()` and `reward_fn`. Override `format_prompt()` for another prompt than that of the
+   maths sets, and `is_correct()` unless the answers are plain numbers.
 3. Add a row to `ENV_REGISTRY` in `vivace/envs/__init__.py`.
 4. Point a config at it.
 

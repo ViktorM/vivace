@@ -36,21 +36,6 @@ def _last_number(text: str) -> str | None:
     return found[-1].rstrip(",") if found else None
 
 
-SYSTEM_PROMPT = """\
-Respond in the following format:
-<think>
-...
-</think>
-<answer>
-...
-</answer>
-"""
-
-
-def make_prompt(question: str) -> str:
-    return f"{SYSTEM_PROMPT}\nProblem: {question}\n"
-
-
 def parse_gsm8k_row(row: dict) -> Example:
     """Split GSM8K's `answer` field into reasoning + final answer."""
     parts = row["answer"].split("####")
@@ -103,9 +88,6 @@ class GSM8KEnv(Env):
         if split not in self._splits:
             raise ValueError(f"unknown split: {split!r} (expected 'train' or 'eval')")
         return self._splits[split]
-
-    def format_prompt(self, example: Example) -> str:
-        return make_prompt(example.problem)
 
     def is_correct(self, response: str, example: Example) -> bool:
         """Eval matcher: a bare number, else the last \\boxed{}, else the last number in the block.

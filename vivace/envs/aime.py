@@ -17,7 +17,6 @@ from __future__ import annotations
 from typing import Callable
 
 from vivace.envs.base import Env, Example
-from vivace.envs.math_prompt import make_prompt
 from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.rewards import (
     _math_correct,
@@ -53,9 +52,6 @@ class _AIMEBase(Env):
             raise ValueError(f"unknown split: {split!r} ({self.name} only has 'eval')")
         self._load()
         return self._eval  # type: ignore[return-value]
-
-    def format_prompt(self, example: Example) -> str:
-        return make_prompt(example.problem)
 
     @property
     def reward_fn(self) -> Callable:

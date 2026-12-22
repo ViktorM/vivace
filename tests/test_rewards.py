@@ -249,7 +249,7 @@ REAL = "<think>\n3 + 4 = 7\n</think>\n<answer>\n7\n</answer>"
 
 
 def test_the_prompts_template_copied_back_earns_nothing():
-    from vivace.envs.gsm8k import SYSTEM_PROMPT
+    from vivace.envs.base import SYSTEM_PROMPT
     assert TEMPLATE in SYSTEM_PROMPT                                           # the test follows the prompt if it changes
     for batch in (gsm8k_reward_batch, math_reward_batch):
         total, parts = batch([TEMPLATE, TEMPLATE + "\n"], ["7", "7"], return_components=True)
