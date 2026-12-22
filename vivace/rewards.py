@@ -291,11 +291,12 @@ def _math_correct(gt: str, pred: str, tol: float = 1e-6) -> bool:
 
 
 # --- Parallel LaTeX verification ---------------------------------------------
-# math_verify's parse/verify carry built-in 5 s signal timeouts, so a rare sympy
-# hang is already bounded per call. Batch paths fan LaTeX pairs out to a small
-# persistent fork pool (<=8 workers) purely for parallelism; numeric pairs never
-# leave the calling process.
+# math_verify's parse/verify carry built-in 5 s signal timeouts, so one pair needs
+# at most about 25 s. Batch paths fan LaTeX pairs out to a small persistent fork
+# pool (<=8 workers); numeric pairs never leave the calling process. A signal
+# cannot always stop a worker, so the pool has a limit of its own.
 
+VERIFY_LIMIT_S = 30.0  # a pair without a verdict for this long is in a worker that hangs
 _VERIFY_POOL = None
 
 
@@ -332,10 +333,44 @@ def warm_verify_pool() -> None:
         _VERIFY_POOL.submit(_warm_worker).result()
 
 
+def _restart_verify_pool() -> None:
+    """Kill the workers, also one that hangs, and take new ones."""
+    global _VERIFY_POOL
+    for worker in list(_VERIFY_POOL._processes.values()):
+        worker.kill()
+    _VERIFY_POOL = _make_pool()
+
+
+def _verify_in_pool(pairs: list[tuple[str, str]]) -> list[bool]:
+    """Check LaTeX pairs in the workers. A pair that hangs or kills its worker counts as wrong.
+
+    Such a pair must not stop the training step, and it is never checked in this process. When a
+    worker dies, every pair in the pool loses its verdict and nothing says which one it was, so
+    the rest is checked one at a time.
+    """
+    from concurrent.futures.process import BrokenProcessPool
+
+    out, left, one_at_a_time = [False] * len(pairs), list(range(len(pairs))), False
+    while left:
+        batch = left[:1] if one_at_a_time else list(left)
+        try:
+            jobs = [_VERIFY_POOL.submit(_math_correct, *pairs[i]) for i in batch]
+            for i, job in zip(batch, jobs):
+                out[i] = bool(job.result(timeout=VERIFY_LIMIT_S))
+                left.pop(0)
+        except (TimeoutError, BrokenProcessPool) as error:
+            _restart_verify_pool()
+            if isinstance(error, BrokenProcessPool) and not one_at_a_time:
+                one_at_a_time = True  # the first one left may be innocent: ask again
+            else:
+                bad = pairs[left.pop(0)]
+                print(f"[reward] no verdict, so it counts as wrong: {bad!r:.300}", flush=True)
+    return out
+
+
 def math_correct_batch(gts: list[str], preds: list[str]) -> list[bool]:
     """Vectorized `_math_correct`: numeric pairs short-circuit inline, LaTeX
     pairs verify in parallel on the process pool."""
-    global _VERIFY_POOL
     out: list[bool] = [False] * len(gts)
     pool_idx: list[int] = []
     pool_pairs: list[tuple[str, str]] = []
@@ -349,23 +384,9 @@ def math_correct_batch(gts: list[str], preds: list[str]) -> list[bool]:
             pool_idx.append(i)
             pool_pairs.append((g, p))
     if pool_pairs:
-        from concurrent.futures.process import BrokenProcessPool
-
         warm_verify_pool()
-        pool_gts, pool_preds = zip(*pool_pairs)
-        try:
-            results = list(_VERIFY_POOL.map(_math_correct, pool_gts, pool_preds))
-        except BrokenProcessPool:
-            # A killed worker poisons the executor permanently. Rebuild once;
-            # if that also breaks, degrade to inline serial — never let the
-            # reward path take down a training step.
-            _VERIFY_POOL = _make_pool()
-            try:
-                results = list(_VERIFY_POOL.map(_math_correct, pool_gts, pool_preds))
-            except BrokenProcessPool:
-                results = [_math_correct(g, p) for g, p in pool_pairs]
-        for i, ok in zip(pool_idx, results):
-            out[i] = bool(ok)
+        for i, ok in zip(pool_idx, _verify_in_pool(pool_pairs)):
+            out[i] = ok
     return out
 
 
