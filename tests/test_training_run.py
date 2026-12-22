@@ -221,11 +221,13 @@ def test_charts_of_the_times(run):
     for m, steps in charted_steps(run):
         assert 0 < m["perf/rollout_time"] < m["perf/step_time"]
         assert 0 < m["perf/train_time"] < m["perf/step_time"]
-        tokens_per_sec = sum(over_all_gpus(steps, "lengths")) / m["perf/rollout_time"]
-        if len(steps) == 1:
-            assert m["perf/tokens_per_sec"] == pytest.approx(tokens_per_sec)
-        else:  # the speeds of all GPUs together; the time is that of the slowest one
-            assert m["perf/tokens_per_sec"] > 0.999 * tokens_per_sec
+        # The speed of sampling, all GPUs together. The time may be that of the whole rollout (with
+        # several GPUs, of the slowest one) or that of the vLLM call alone, or something between.
+        tokens = [sum(step["lengths"]) for step in steps]
+        whole_rollout = sum(tokens) / m["perf/rollout_time"]
+        calls = [r.vllm_seconds[m["step"]] for r in run.ranks]
+        call_alone = sum(n / seconds for n, seconds in zip(tokens, calls))
+        assert 0.999 * whole_rollout < m["perf/tokens_per_sec"] < 1.001 * call_alone
 
 
 # ---------------------------------------------------------- evaluation and saving

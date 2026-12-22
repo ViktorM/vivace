@@ -210,8 +210,9 @@ def child(folder: str, path: str) -> None:
         def __init__(self, tokenizer):
             self.tokenizer, self.asked = tokenizer, []
 
-        def sleep(self):
-            self.asked.append("sleep")
+        def sleep(self):  # a second time does nothing, as in the real worker
+            if self.asked[-1] != "sleep":
+                self.asked.append("sleep")
 
         def generate(self, prompt_token_ids, n, max_tokens, **k):
             assert all(ids and ids[0] != END for ids in prompt_token_ids), (
@@ -297,6 +298,7 @@ def child(folder: str, path: str) -> None:
 
         torch.manual_seed(11)
         np.random.seed(11)
+        trainer.step, trainer.kl_ema = 0, rl.kl_target
         passes = trainer.rollout_phase()
 
         # The old policy: the same adapter times 1.25.
@@ -316,7 +318,6 @@ def child(folder: str, path: str) -> None:
             for p, k in zip(adapters, keep):
                 p.copy_(k)
 
-        trainer.step, trainer.kl_ema = 0, rl.kl_target
         metrics = trainer.train_phase(passes)
         assert digest(trainer.model.parameters()) == weights, "a weight changed"
 

@@ -20,6 +20,7 @@ import json
 import os
 import queue
 import sys
+import time
 import types
 from importlib.machinery import ModuleSpec
 
@@ -34,6 +35,7 @@ torch.set_num_threads(1)
 seen = types.SimpleNamespace(
     events=[],  # "generate", "sleep", "train", "wake", "sync" and "eval", in the order they came
     asked=[],  # what vLLM was asked for in every step
+    vllm_seconds=[],  # and how long it took
     train_prompts=[],  # the problems of every step
     steps=[],  # what went into the training pass of every step
     evals=[],  # what every evaluation asked, and what came back
@@ -316,7 +318,10 @@ class Engine:
         seen.events.append("generate")
         seen.asked.append([len(prompt_token_ids), n, temperature, top_p, max_tokens])
         seen.train_prompts.append([tokenizer.decode(ids) for ids in prompt_token_ids])
-        return self._sample(prompt_token_ids, n, max_tokens, greedy=False), None
+        start = time.perf_counter()
+        requests = self._sample(prompt_token_ids, n, max_tokens, greedy=False)
+        seen.vllm_seconds.append(time.perf_counter() - start)
+        return requests, None
 
     def _evaluate(self, prompts, sampling, lora_request=None, **_):
         assert lora_request == self._current_lora, "evaluation without the adapter"
@@ -341,12 +346,14 @@ class Engine:
 
     # --- sleeping
 
-    def sleep(self):
-        seen.events.append("sleep")
+    def sleep(self):  # a second time does nothing, as in the real worker
+        if not self.asleep:
+            seen.events.append("sleep")
         self.asleep = True
 
     def wake_up(self):
-        seen.events.append("wake")
+        if self.asleep:
+            seen.events.append("wake")
         self.asleep = False
 
     # --- new weights: through shared memory, through NCCL, or as an adapter on disk
