@@ -16,6 +16,8 @@ __pycache__
 .pytest_cache
 .ruff_cache
 reviews
+local
+.claude
 .codex
 RL_gsm8k.ipynb
 docs/superpowers
