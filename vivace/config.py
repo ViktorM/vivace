@@ -35,14 +35,13 @@ class TrainerConfig:
     # than training: at 256 tokens AIME reads as 0%.
     eval_env_kwargs: list[dict] | None = None
     eval_max_new_tokens: list[int] | None = None    # None: rl.max_new_tokens for every set
-    # A label for charts. What is trained follows from rl.loss_type and rl.adv_type.
-    algo_name: str = "grpo"
 
     # ----- GPUs -----
     # colocated: trainer and vLLM take turns on one GPU.
     # disaggregated: every trainer has a second GPU for its vLLM.
     mode: str = "colocated"
-    # One entry for each process that torchrun starts.
+    # One entry for each process that torchrun starts. When a recipe names none, load_config numbers
+    # them from 0: first the trainers, and in mode disaggregated then the GPUs of vLLM.
     trainer_gpus: list[int] = field(default_factory=lambda: [0])
     rollout_gpus: list[int] = field(default_factory=lambda: [0])
 
@@ -82,9 +81,9 @@ class TrainerConfig:
     # The longest prompt + response. None: the model's own limit, which is often too large.
     vllm_max_model_len: int | None = None
     vllm_max_num_seqs: int | None = None            # responses that vLLM writes at the same time
-    # How the trained weights get into vLLM. ipc: on one GPU (colocated). nccl: from GPU to GPU
-    # (disaggregated). disk: as an adapter in a folder, and vLLM applies it (either mode, LoRA only,
-    # slower).
+    # How the trained weights get into vLLM. If a recipe does not say it, load_config takes the way
+    # that fits the mode. ipc: on one GPU (colocated). nccl: from GPU to GPU (disaggregated).
+    # disk: as an adapter in a folder, and vLLM applies it (either mode, LoRA only, slower).
     weight_sync_method: str = "nccl"
     # The folder of `disk`. None: /dev/shm/vivace_sync_<name of run_dir>, which is in memory.
     weight_sync_disk_path: str | None = None
@@ -125,6 +124,59 @@ class TrainerConfig:
 FIELD_TYPES = {f.name: f.type for f in fields(TrainerConfig)}
 FIELD_TYPES |= {f"rl.{f.name}": f.type for f in fields(RLConfig)}
 DTYPES = {"bf16": "bfloat16", "fp16": "float16", "fp32": "float32"}
+
+
+def merge(old: dict, new: dict) -> dict:
+    """`new` wins. A block that is in both (`rl`) is merged key by key.
+
+    A block with nothing behind it changes nothing. YAML reads it as None. Three blocks differ,
+    because a run can do without them: `profiling:` takes the profiler of the base away, and
+    `env_kwargs:` and `reward_overrides:` do the same.
+    """
+    merged = {**old, **new}
+    for key, value in new.items():
+        if value is None and key in ("env_kwargs", "reward_overrides", "profiling"):
+            continue
+        if isinstance(old.get(key), dict) and isinstance(value, (dict, type(None))):
+            merged[key] = merge(old[key], value or {})
+    return merged
+
+
+def read_recipe(path: str) -> dict:
+    """A YAML file. An empty one has all the defaults.
+
+    `base: other.yaml` starts from that file in the same folder: a recipe can say only what differs.
+    """
+    with open(path) as f:
+        recipe = yaml.safe_load(f) or {}
+    base = recipe.pop("base", None)
+    if base is None:
+        return recipe
+    return merge(read_recipe(os.path.join(os.path.dirname(path), base)), recipe)
+
+
+def choose_algorithm(path: str, recipe: dict, asked: str | None) -> dict:
+    """The recipe with the settings of one algorithm in its block `rl`.
+
+    A recipe can hold several: `algos: {dapo: {...}, gspo_long: {...}}` gives each row its own `rl`
+    settings. --algo asks for a row, and `algo_name` in the recipe is the row without --algo.
+
+    A recipe without this table has one algorithm, and `algo_name` may only repeat its loss.
+    Otherwise a run is called CISPO and trains DAPO, and its numbers go into the wrong row.
+    """
+    rl, default = recipe.get("rl") or {}, recipe.pop("algo_name", None)
+    # str, because YAML reads the name 7 as a number.
+    rows = {str(name): row for name, row in (recipe.pop("algos", None) or {}).items()}
+    if rows:
+        algo = str(default if asked is None else asked)
+        if algo not in rows:
+            raise ValueError(f"{path}: --algo is one of {', '.join(rows)}, got {algo}")
+        rl = merge(rl, rows[algo] or {})
+    else:
+        trained = rl.get("loss_type", RLConfig.loss_type)
+        if default not in (None, trained):
+            raise ValueError(f"{path}: algo_name is {default}, but rl.loss_type is {trained}")
+    return {**recipe, "rl": rl}
 
 
 def typed(name: str, value):
@@ -193,20 +245,39 @@ def apply_change(recipe: dict, change: str) -> None:
 
 
 def load_config(path: str, changes: list[str] | tuple = ()) -> TrainerConfig:
-    """The settings of a run: the recipe, a YAML file, and then the changes of the command line.
+    """The settings of a run.
 
-    A change is a text like `rl.lr=3e-5`.
+    They come from the recipe, then from a row of its table `algos`, then from the command line.
     """
-    with open(path) as f:
-        recipe = yaml.safe_load(f)
-    recipe["rl"] = dict(recipe.get("rl") or {})
+    recipe = read_recipe(path)
+    has_rows = bool(recipe.get("algos"))
+    asked = None                                    # by --algo
+    settings = []                                   # the other changes
     for change in changes:
+        if change.startswith("algo_name="):
+            asked = change.removeprefix("algo_name=")
+        else:
+            settings.append(change)
+    recipe = choose_algorithm(path, recipe, asked)
+    for change in settings:
         apply_change(recipe, change)
+
+    processes = int(os.environ.get("WORLD_SIZE", "1"))
+    colocated = recipe.get("mode", "colocated") == "colocated"
+    first = 0 if colocated else processes
+    recipe.setdefault("trainer_gpus", list(range(processes)))
+    recipe.setdefault("rollout_gpus", list(range(first, first + processes)))
+    recipe.setdefault("weight_sync_method", "ipc" if colocated else "nccl")
 
     rl = RLConfig(**{k: typed(f"rl.{k}", v) for k, v in recipe.pop("rl").items()})
     cfg = TrainerConfig(rl=rl, **{k: typed(k, v) for k, v in recipe.items()})
+    if not has_rows and asked not in (None, rl.loss_type):
+        raise ValueError(
+            f"--algo {asked}: {path} has no table `algos`, and these settings train {rl.loss_type}."
+            " Choose the algorithm with --loss and --adv"
+        )
     cfg.dtype = DTYPES.get(cfg.dtype, cfg.dtype)
-    validate(cfg, processes=int(os.environ.get("WORLD_SIZE", "1")))     # torchrun sets it
+    validate(cfg, processes)
     return cfg
 
 

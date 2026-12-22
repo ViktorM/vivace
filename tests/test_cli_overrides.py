@@ -6,7 +6,7 @@ import textwrap
 
 import pytest
 
-from vivace.config import FIELD_TYPES, load_config
+from vivace.config import FIELD_TYPES, RLConfig, load_config
 from vivace.scripts.train import FLAGS, main, parse_args, set_environment
 
 COLO = "vivace/configs/gsm8k/dapo_0.5b_colo.yaml"
@@ -67,7 +67,7 @@ def test_a_text_is_no_list_and_a_block_is_no_text(write_recipe, line):
 @pytest.mark.parametrize("name", ["[best] run", "#5", "a: b: c", "- x", "@home", "007"])
 def test_a_name_from_the_command_line_is_taken_as_it_stands(name):
     """YAML reads the second one as a comment, so that run would have no name, without a word."""
-    path, changes = parse_args(["--config", COLO, "--wandb-run-name", name])
+    path, changes, _ = parse_args(["--config", COLO, "--wandb-run-name", name])
     assert load_config(path, changes).wandb_run_name == name
 
 
@@ -79,10 +79,10 @@ def test_set_list_literals_and_null_still_parse():
 
 def test_flags_are_set_with_another_name_and_set_wins():
     argv = ["--config", COLO, "--lr", "3e-5", "--mode", "colocated", "--set", "rl.lr=1e-4"]
-    path, changes = parse_args(argv)
+    path, changes, _ = parse_args(argv)
     assert (path, changes) == (COLO, ["rl.lr=3e-5", "mode=colocated", "rl.lr=1e-4"])
     assert _cfg(*changes).rl.lr == 1e-4                                   # the later change counts
-    assert set(FLAGS.values()) <= set(FIELD_TYPES), "a flag without a setting"
+    assert set(FLAGS.values()) - {"algo_name"} <= set(FIELD_TYPES), "a flag without a setting"
 
 
 @pytest.mark.parametrize("path, changes, expected", [
@@ -214,3 +214,85 @@ def test_unparseable_or_fractional_numeric_fields_fail_before_any_model_load():
         _cfg("rl.lr=fast")
     with pytest.raises(ValueError, match="rl.batch_size"):
         _cfg("rl.batch_size=2.5")
+
+
+# ---------------------------------------------------------- recipes
+
+
+def test_a_recipe_can_start_from_another_and_hold_one_row_for_each_algorithm(write_recipe):
+    """The order is: the base recipe, the recipe, the row of the algorithm, the command line."""
+    base = write_recipe("""\
+        num_steps: 9
+        seed: 3
+        algo_name: gspo
+        rl: {lr: 1.0e-5, kl_coef: 0.0}
+        algos:
+          gspo: {loss_type: gspo, lr: 2.0e-5}
+          dapo: {loss_type: dapo, clip_high: 0.28}
+        """, name="base.yaml")
+    mine = write_recipe("""\
+        base: base.yaml
+        num_steps: 5
+        rl:
+          kl_coef: 0.1
+        """)
+    cfg = load_config(mine)
+    assert (cfg.num_steps, cfg.rl.kl_coef) == (5, 0.1), "from the recipe"
+    assert cfg.seed == 3, "from the base recipe"
+    assert (cfg.rl.loss_type, cfg.rl.lr) == ("gspo", 2e-5), "from the row of gspo"
+    empty = write_recipe("base: base.yaml\nrl:\n", name="empty.yaml")
+    assert load_config(empty).rl == load_config(base).rl, "an empty block changes nothing"
+
+    cfg = load_config(mine, ["algo_name=dapo", "rl.lr=3e-5"])
+    assert (cfg.rl.loss_type, cfg.rl.clip_high) == ("dapo", 0.28), "from the row of dapo"
+    assert cfg.rl.lr == 3e-5, "from the command line"
+    with pytest.raises(ValueError, match="--algo is one of gspo, dapo, got rloo"):
+        load_config(mine, ["algo_name=rloo"])
+
+
+def test_null_takes_away_a_block_that_a_run_can_do_without(write_recipe):
+    """`profiling: null` means no profiler, whatever the base says. It is so with --set as well."""
+    write_recipe("""\
+        env_kwargs: {drop_binary: true, reward_overrides: {int_bonus: 0}}
+        profiling: {enabled: true}
+        """, name="base.yaml")
+    cfg = load_config(write_recipe("base: base.yaml\nprofiling: null\nenv_kwargs: null"))
+    assert (cfg.profiling, cfg.env_kwargs) == (None, None)
+    cfg = load_config(write_recipe("base: base.yaml\nenv_kwargs: {reward_overrides: null}"))
+    assert cfg.env_kwargs == {"drop_binary": True, "reward_overrides": None}
+
+
+def test_an_algorithm_that_the_settings_do_not_train_is_refused(write_recipe):
+    """Otherwise a run is called CISPO and trains DAPO, and its numbers go into the wrong row."""
+    dapo = write_recipe("algo_name: dapo\nrl: {loss_type: dapo}\n")        # no table `algos`
+    with pytest.raises(ValueError, match="--algo cispo.*train dapo"):
+        load_config(dapo, ["algo_name=cispo"])
+    for changes in (["algo_name=cispo", "rl.loss_type=cispo"], ["rl.loss_type=cispo"]):
+        assert load_config(dapo, changes).rl.loss_type == "cispo", "the command line decides"
+    wrong = write_recipe("algo_name: cispo\nrl: {loss_type: dapo}\n", name="wrong.yaml")
+    with pytest.raises(ValueError, match="algo_name is cispo, but rl.loss_type is dapo"):
+        load_config(wrong)
+
+
+def test_an_empty_recipe_has_the_defaults(write_recipe):
+    assert load_config(write_recipe("# nothing differs from the defaults\n")).rl == RLConfig()
+
+
+def test_gpus_and_weight_copy_follow_the_mode_and_the_processes(write_recipe, monkeypatch):
+    recipe = write_recipe("num_steps: 1\n")
+    monkeypatch.setenv("WORLD_SIZE", "2")                   # as torchrun --nproc_per_node=2 does
+
+    def chosen(*changes):
+        cfg = load_config(recipe, changes)
+        return cfg.trainer_gpus, cfg.rollout_gpus, cfg.weight_sync_method
+
+    assert chosen() == ([0, 1], [0, 1], "ipc")
+    assert chosen("mode=disaggregated") == ([0, 1], [2, 3], "nccl")
+    with pytest.raises(ValueError, match="nproc_per_node=1"):
+        load_config(recipe, ["trainer_gpus=[0]", "rollout_gpus=[0]"])
+
+
+def test_the_settings_can_be_printed_and_read_back(write_recipe, capsys):
+    main(["--config", COLO, "--lr", "3e-5", "--run-dir", "runs/mine", "--print-config"])
+    printed = capsys.readouterr().out
+    assert load_config(write_recipe(printed)) == _cfg("rl.lr=3e-5", "run_dir=runs/mine")

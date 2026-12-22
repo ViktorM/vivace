@@ -11,6 +11,9 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from dataclasses import asdict
+
+import yaml
 
 from vivace.config import TrainerConfig, load_config
 
@@ -52,8 +55,11 @@ WORDS = {
 }
 
 
-def parse_args(argv: list[str]) -> tuple[str, list[str]]:
-    """The recipe and the changes to it, a list of `field=value`."""
+def parse_args(argv: list[str]) -> tuple[str, list[str], bool]:
+    """The recipe, the changes to it, and whether only to print the settings.
+
+    The changes are a list of `field=value`.
+    """
     p = argparse.ArgumentParser(
         prog="vivace-train",
         description=__doc__,
@@ -63,12 +69,16 @@ def parse_args(argv: list[str]) -> tuple[str, list[str]]:
     p.add_argument("--config", required=True, help="path to a recipe (YAML)")
     p.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE",
                    help="any setting; repeatable")
+    p.add_argument("--print-config", action="store_true",
+                   help="print the settings of the run and stop")
     for flag, name in FLAGS.items():
         text = f"short for --set {name}=VALUE"
+        if flag == "algo":
+            text = "a row of the recipe's table `algos`"
         p.add_argument(f"--{flag}", metavar=WORDS.get(flag, "VALUE"), dest=name, help=text)
     args = vars(p.parse_args(argv))
     changes = [f"{name}={args[name]}" for name in FLAGS.values() if args[name] is not None]
-    return args["config"], changes + args["set"]
+    return args["config"], changes + args["set"], args["print_config"]
 
 
 def set_environment(cfg: TrainerConfig) -> None:
@@ -86,11 +96,15 @@ def set_environment(cfg: TrainerConfig) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    path, changes = parse_args(sys.argv[1:] if argv is None else argv)
+    path, changes, only_print = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         cfg = load_config(path, changes)
     except (OSError, ValueError) as mistake:            # its message is enough
         sys.exit(f"vivace-train: {mistake}")
+    if only_print:
+        settings = asdict(cfg) | {"lora_target_modules": list(cfg.lora_target_modules)}
+        print(yaml.safe_dump(settings, sort_keys=False), end="")
+        return
     set_environment(cfg)
     from vivace.train.trainer import Trainer
     if os.environ.get("RANK", "0") == "0":              # torchrun sets RANK for every process
