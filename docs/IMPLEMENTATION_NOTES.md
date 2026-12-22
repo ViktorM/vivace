@@ -120,11 +120,15 @@ around 50–52% by step 100 and stays there for the remaining 400 steps. Most le
 
 Two settings were tested, and each result fixed a default.
 
-- **`compile_model: true` stays off by default.** It was tested on 0.5B with DDP. A step is about 13% faster,
-  but variable T causes recompiles that cost about 6 minutes up front, so it breaks even at about 1500 steps.
-  Worse, it changes the training dynamics enough to invalidate algorithm comparisons: lengths are pinned at
-  the cap of 192, against a healthy 130 without compilation. Turn it on only for long production runs, in
-  second runs with a warm cache.
+- **`compile_model` is off by default. With the current versions, `true` saves time.** Measured in December 2026
+  with Qwen3-1.7B on MATH, one GPU and torch 2.13. The training part of a step takes about a quarter less time
+  (2.9 → about 2.2 s), a whole step 8 to 12% less. The first step takes 9 to 24 s longer, depending on what is
+  in the compile cache. A new shape of the batch can cost another 10 s once. So it pays off after about 30
+  steps. The scores do not differ: 60.1% on MATH-500 compiled and 60.0% not compiled, three runs each. (The
+  compiled runs also had gradient checkpointing off. That changes memory and time, not the numbers.)
+  - In May 2026 the answer was the opposite, on 0.5B with DDP and older versions. Recompiles cost about 6
+    minutes at the start, and the responses stayed at the cap of 192 tokens, against 130 without compilation.
+    If the lengths of a compiled run look strange, repeat it without compilation.
 - **`max_new_tokens: 192 → 256` on the colocated DDP DAPO config.** The cap rate is the share of responses
   that hit the token limit. The baseline cap rate is about 70% and drops to about 5% by step 100. Final
   accuracy is comparable (47–50% range, within noise). 256 is the new default for this config.

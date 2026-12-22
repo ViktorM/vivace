@@ -193,8 +193,9 @@ most frameworks roll their own on top of `collective_rpc`.
 `sharded_rdt` and `nccl_m2n` are under `vllm/distributed/weight_transfer/`.
 The loader on the engine side maps checkpoint names onto fused (`qkv_proj`)
 and TP-sharded parameters. vivace still uses its own `collective_rpc` path,
-which is described below. Migrating would drop the name-fusion code and the
-`VLLM_ALLOW_INSECURE_SERIALIZATION` requirement, and it is the route to TP > 1.
+which is described below. Migrating would drop the name-fusion code, and it is
+the route to TP > 1. The `ipc` backend, for a trainer and a sampler on the same
+GPU, still needs `VLLM_ALLOW_INSECURE_SERIALIZATION=1` (`ipc_engine.py`).
 
 ## Concurrency model (why we need a background thread)
 
