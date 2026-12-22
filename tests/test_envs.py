@@ -8,7 +8,7 @@ import datasets
 import pytest
 
 from vivace.envs import make_env
-from vivace.envs.math import MATHEnv, parse_deepmath_row
+from vivace.envs.math import parse_deepmath_row
 from vivace.envs.matharena import parse_matharena_row
 from vivace.envs.revisions import DATASET_REVISIONS
 
@@ -46,7 +46,7 @@ def _dm(answer="7", difficulty=6.0, question="q"):
             "topic": "Mathematics -> Algebra -> Other"}
 
 
-# --- DeepMath-103K (MATHEnv corpus) ------------------------------------------
+# --- DeepMath-103K (corpus of `math`) ----------------------------------------
 
 def test_deepmath_row_maps_fields():
     ex = parse_deepmath_row(_dm(answer=" \\dfrac{1}{2} ", difficulty=6.5, question="Evaluate x."))
@@ -67,7 +67,7 @@ def test_deepmath_row_unrated_difficulty_is_none():
 
 def test_deepmath_loads_pinned_revision_without_solution_columns(hub):
     hub.rows[DEEPMATH] = [_dm(answer="1"), _dm(answer=""), _dm(answer="3")]
-    train = MATHEnv(corpus="deepmath").load_split("train")
+    train = make_env("math", corpus="deepmath").load_split("train")
     assert [ex.answer for ex in train] == ["1", "3"]
     repo, kwargs = hub.calls[0]
     assert repo == DEEPMATH
@@ -80,29 +80,29 @@ def test_deepmath_loads_pinned_revision_without_solution_columns(hub):
 def test_difficulty_bounds_filter_train_rows(hub):
     hub.rows[DEEPMATH] = [_dm(answer=str(i), difficulty=d)
                           for i, d in enumerate([3.0, 5.0, 6.5, 7.0, 8.0, -1.0])]
-    env = MATHEnv(corpus="deepmath", min_difficulty=5, max_difficulty=7)
+    env = make_env("math", corpus="deepmath", min_difficulty=5, max_difficulty=7)
     assert [ex.difficulty for ex in env.load_split("train")] == [5.0, 6.5, 7.0]
 
 
 def test_one_sided_difficulty_bound(hub):
     hub.rows[DEEPMATH] = [_dm(answer=str(i), difficulty=d) for i, d in enumerate([3.0, 5.0, 8.0])]
-    env = MATHEnv(corpus="deepmath", max_difficulty=5)
+    env = make_env("math", corpus="deepmath", max_difficulty=5)
     assert [ex.difficulty for ex in env.load_split("train")] == [3.0, 5.0]
 
 
 def test_drop_binary_removes_yes_no_true_false(hub):
     answers = ["Yes", "no", "True", "FALSE", "12", "\\frac{1}{2}"]
     hub.rows[DEEPMATH] = [_dm(answer=a) for a in answers]
-    kept = MATHEnv(corpus="deepmath", drop_binary=True).load_split("train")
+    kept = make_env("math", corpus="deepmath", drop_binary=True).load_split("train")
     assert [ex.answer for ex in kept] == ["12", "\\frac{1}{2}"]
     hub.rows[DEEPMATH] = [_dm(answer=a) for a in answers]
-    assert len(MATHEnv(corpus="deepmath").load_split("train")) == 6   # off by default
+    assert len(make_env("math", corpus="deepmath").load_split("train")) == 6   # off by default
 
 
 def test_n_train_applies_after_the_filters(hub):
     hub.rows[DEEPMATH] = [_dm(answer=str(i), difficulty=d)
                           for i, d in enumerate([3.0, 6.0, 6.0, 6.0])]
-    env = MATHEnv(corpus="deepmath", min_difficulty=5, n_train=2)
+    env = make_env("math", corpus="deepmath", min_difficulty=5, n_train=2)
     assert [ex.answer for ex in env.load_split("train")] == ["1", "2"]
 
 

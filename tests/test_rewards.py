@@ -1,5 +1,6 @@
 """Reward function tests."""
 
+from vivace.envs import Example, make_env
 from vivace.rewards import (
     DEFAULT_REWARD_CONFIG,
     RewardConfig,
@@ -191,9 +192,7 @@ def test_xmlcount_junk_penalty_is_capped_and_needs_the_closing_tag():
 
 
 def test_gsm8k_is_correct_boxed_first():
-    from vivace.envs.base import Example
-    from vivace.envs.gsm8k import GSM8KEnv
-    env, ex = GSM8KEnv(), Example(problem="p", answer="42", metadata={})
+    env, ex = make_env("gsm8k"), Example(problem="p", answer="42", metadata={})
     assert env.is_correct("<think>x</think>\n<answer>\n42\n</answer>", ex)                       # gsm8k style
     assert env.is_correct("<think>x</think>\n<answer>\nSo the total is \\boxed{42}.\n</answer>", ex)  # MATH style
     assert env.is_correct("<answer>\nThus \\boxed{\\$42} dollars.\n</answer>", ex)                  # LaTeX in the box
