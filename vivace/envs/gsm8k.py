@@ -13,7 +13,6 @@ import re
 from typing import Callable
 
 from vivace.envs.base import Env, Example
-from vivace.envs.math import _extract_boxed
 from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.rewards import (
     DEFAULT_REWARD_CONFIG,
@@ -21,6 +20,7 @@ from vivace.rewards import (
     _math_correct,
     answer_match,
     extract_answer,
+    extract_boxed,
     gsm8k_reward_batch,
     gsm8k_reward_single,
 )
@@ -101,7 +101,7 @@ class GSM8KEnv(Env):
         block = extract_answer(response)
         if answer_match(example.answer, block):
             return True
-        boxed = _extract_boxed(block)   # brace-balanced last \\boxed{}, shared with MATH
+        boxed = extract_boxed(block)   # brace-balanced last \\boxed{}, shared with MATH
         if boxed is not None:
             return _math_correct(str(example.answer), boxed)
         last = _last_number(block)

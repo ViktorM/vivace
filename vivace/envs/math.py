@@ -28,6 +28,7 @@ from vivace.rewards import (
     RewardConfig,
     _math_correct,
     extract_answer,
+    extract_boxed,
     math_correct_batch,
     math_reward_batch,
     math_reward_single,
@@ -42,27 +43,6 @@ _HENDRYCKS_SUBJECTS = (
     "prealgebra",
     "precalculus",
 )
-
-
-def _extract_boxed(text: str) -> str | None:
-    """Pull the contents of the last \\boxed{...} in `text`.
-
-    Brace-balanced — naive regex misses nested braces (\\boxed{\\frac{1}{2}}).
-    Returns None if no \\boxed{ token is present.
-    """
-    idx = text.rfind("\\boxed{")
-    if idx < 0:
-        return None
-    depth = 0
-    start = idx + len("\\boxed{")
-    for i, ch in enumerate(text[start:], start):
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            if depth == 0:
-                return text[start:i]
-            depth -= 1
-    return None
 
 
 _DEEPMATH = "zwhe99/DeepMath-103K"
@@ -154,7 +134,7 @@ class MATHEnv(Env):
             ds = load_dataset("EleutherAI/hendrycks_math", subj, split="train",
                               revision=DATASET_REVISIONS["EleutherAI/hendrycks_math"])
             for r in ds:
-                ans = _extract_boxed(r["solution"])
+                ans = extract_boxed(r["solution"])
                 if ans is None:
                     # Skip rare rows whose solution doesn't end in \boxed{}
                     # (parser would have nothing to verify against).

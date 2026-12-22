@@ -20,8 +20,7 @@ import numpy as np
 import torch
 
 from vivace.envs import Env, Example
-from vivace.envs.math import _extract_boxed
-from vivace.rewards import extract_answer, to_float
+from vivace.rewards import extract_answer, extract_boxed, to_float
 
 
 @dataclass
@@ -260,7 +259,7 @@ def _answer_core(ans: str) -> str:
     """The answer inside an <answer> block without its wrapping: the contents of the
     last balanced \\boxed{...} when there is one (prose around it is dropped), else
     the block with one pair of enclosing math delimiters removed."""
-    boxed = _extract_boxed(ans)
+    boxed = extract_boxed(ans)
     if boxed is not None:
         return boxed.strip()
     core = ans.strip()

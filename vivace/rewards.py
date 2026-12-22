@@ -57,6 +57,27 @@ def extract_answer(text: str) -> str:
     return text.split("<answer>")[-1].split("</answer>")[0].strip()
 
 
+def extract_boxed(text: str) -> str | None:
+    """Pull the contents of the last \\boxed{...} in `text`.
+
+    Brace-balanced — naive regex misses nested braces (\\boxed{\\frac{1}{2}}).
+    Returns None if no \\boxed{ token is present.
+    """
+    idx = text.rfind("\\boxed{")
+    if idx < 0:
+        return None
+    depth = 0
+    start = idx + len("\\boxed{")
+    for i, ch in enumerate(text[start:], start):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            if depth == 0:
+                return text[start:i]
+            depth -= 1
+    return None
+
+
 def to_float(x) -> Optional[float]:
     """Best-effort float coercion. Returns None on NaN/inf/garbage.
 
