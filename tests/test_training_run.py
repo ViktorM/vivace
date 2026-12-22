@@ -117,6 +117,15 @@ def test_settings_that_were_put_together_in_python_are_checked_too(tmp_path):
         run_on_cpu([TOY_RUN, json.dumps(settings), str(tmp_path)], tmp_path)
 
 
+def test_the_saved_adapter_has_a_folder_of_its_own_and_is_deleted_at_the_end(run):
+    """It is in memory, in /dev/shm. Runs of the same name, such as seed0, can go on at one time."""
+    if run.settings["weight_sync_method"] != "disk":
+        pytest.skip("no adapter is saved")
+    for r in run.ranks:  # the run_dir of all these runs ends in "run"
+        assert r.adapter_folder.startswith("/dev/shm/vivace_sync_run_")
+        assert not os.path.exists(r.adapter_folder)
+
+
 def test_vllm_is_asked_for_the_settings_of_the_recipe(run):
     for r in run.ranks:  # 4 problems (2 are kept), 4 responses to each
         assert r.asked == [[4, 4, TEMPERATURE, TOP_P, BUDGET]] * STEPS

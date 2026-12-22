@@ -1,12 +1,13 @@
 """The settings of a run: the types of their values, the command line, and what is refused."""
 import os
+import re
 import subprocess
 import sys
 import textwrap
 
 import pytest
 
-from vivace.config import FIELD_TYPES, RLConfig, load_config
+from vivace.config import FIELD_TYPES, RLConfig, load_config, refuse_used_folder
 from vivace.scripts.train import FLAGS, main, parse_args, set_environment
 
 COLO = "vivace/configs/gsm8k/dapo_0.5b_colo.yaml"
@@ -290,6 +291,33 @@ def test_gpus_and_weight_copy_follow_the_mode_and_the_processes(write_recipe, mo
     assert chosen("mode=disaggregated") == ([0, 1], [2, 3], "nccl")
     with pytest.raises(ValueError, match="nproc_per_node=1"):
         load_config(recipe, ["trainer_gpus=[0]", "rollout_gpus=[0]"])
+
+
+def test_every_run_gets_a_folder_of_its_own(write_recipe):
+    """Also two runs of a sweep that start in the same second."""
+    recipe = write_recipe("seed: 7\n")
+    folders = {load_config(recipe).run_dir for _ in range(2)}
+    assert len(folders) == 2
+    for folder in folders:
+        assert re.fullmatch(r"runs/mine_grpo_seed7_\d{8}_\d{6}_\d{1,6}", folder)
+
+
+@pytest.mark.parametrize("result", [
+    "stats_gspo_rloo.pt",
+    "eval_samples_final_gsm8k.json",
+    "final_model",
+])
+def test_a_run_does_not_start_in_the_folder_of_another_run(tmp_path, result):
+    (tmp_path / result).write_text("of the other run")
+    refused = re.escape(f"vivace-train: {tmp_path} holds the {result} of another run")
+    with pytest.raises(SystemExit, match=refused):
+        main(["--config", COLO, "--run-dir", str(tmp_path)])
+    assert [p.name for p in tmp_path.iterdir()] == [result]
+
+
+def test_a_start_that_failed_can_be_repeated_in_its_folder(tmp_path):
+    (tmp_path / "run_manifest.json").write_text("written before the model loads")
+    refuse_used_folder(str(tmp_path))
 
 
 def test_the_settings_can_be_printed_and_read_back(write_recipe, capsys):

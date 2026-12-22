@@ -394,6 +394,7 @@ class Engine:
         self._after_sync()
 
     def update_lora(self, path):
+        seen.adapter_folder = path
         adapter = load_file(os.path.join(path, "adapter_model.safetensors"))
         assert len(adapter) == sum(p.requires_grad for p in policy.parameters())
         self.weights.update({"adapter:" + name: tensor for name, tensor in adapter.items()})
@@ -468,12 +469,12 @@ settings["rl"] = RLConfig(**settings["rl"])
 cfg = TrainerConfig(
     **settings,
     model_name=model_path,
-    run_dir=os.path.join(out, "run"),
-    # The default goes by the last part of run_dir, which is the same in all these runs.
-    weight_sync_disk_path=os.path.join(out, "adapter"),
+    # As when the recipe names no folder: every process has another one, and rank 0 decides.
+    run_dir=os.path.join(out, f"run{rank or ''}"),
 )
-os.makedirs(cfg.run_dir, exist_ok=True)
 trainer = vivace.train.trainer.Trainer(cfg)
+assert cfg.run_dir == os.path.join(out, "run")
+os.makedirs(cfg.run_dir, exist_ok=True)
 policy = trainer._inner_model
 start = copy.deepcopy(policy).eval()
 trainer.train()

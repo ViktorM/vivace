@@ -8,10 +8,13 @@ orchestration fields live directly on TrainerConfig.
 
 from __future__ import annotations
 
+import atexit
 import gc
+import hashlib
 import math
 import os
 import random
+import shutil
 import socket
 import threading
 import time
@@ -230,6 +233,12 @@ class Trainer:
         self.rank, self.local_rank, self.world_size = rank, local_rank, world_size
 
         validate(cfg, world_size)
+        if world_size > 1:
+            # When the recipe names no folder, every process has made up one of its own. All take
+            # that of rank 0, which has written run_manifest.json into it.
+            folder = [cfg.run_dir]
+            dist.broadcast_object_list(folder)
+            cfg.run_dir = folder[0]
 
         # --- Resolve devices ---
         # Each rank picks its primary device by LOCAL_RANK from the cfg pools;
@@ -563,14 +572,18 @@ class Trainer:
             }
             print(f"[trainer init] NCCL weight sync ready: {len(specs)} params")
 
-        # Resolve disk-sync path once. Default: /dev/shm/vivace_sync_<run_basename>
+        # Resolve disk-sync path once. Default: a folder of this run in /dev/shm
         # (RAM-backed tmpfs). If /dev/shm isn't a dir (non-Linux) or user supplied
         # a path, use that instead.
         if cfg.weight_sync_disk_path is not None:
             self._resolved_sync_disk_path = cfg.weight_sync_disk_path
         elif os.path.isdir("/dev/shm"):
             run_tag = os.path.basename(cfg.run_dir.rstrip("/")) or "default"
-            self._resolved_sync_disk_path = f"/dev/shm/vivace_sync_{run_tag}"
+            # The code is of the whole path: runs/a/seed0 and runs/b/seed0 can train at one time.
+            code = hashlib.sha1(os.path.abspath(cfg.run_dir).encode()).hexdigest()[:8]
+            self._resolved_sync_disk_path = f"/dev/shm/vivace_sync_{run_tag}_{code}"
+            if cfg.weight_sync_method == "disk":  # it stays in memory until it is deleted
+                atexit.register(shutil.rmtree, self._resolved_sync_disk_path, ignore_errors=True)
         else:
             self._resolved_sync_disk_path = os.path.join(cfg.run_dir, "adapter_sync")
 

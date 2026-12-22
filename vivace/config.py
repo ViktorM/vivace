@@ -6,8 +6,11 @@ vLLM have loaded.
 
 from __future__ import annotations
 
+import glob
 import os
+import secrets
 from dataclasses import dataclass, field, fields
+from datetime import datetime
 
 import yaml
 
@@ -85,7 +88,8 @@ class TrainerConfig:
     # that fits the mode. ipc: on one GPU (colocated). nccl: from GPU to GPU (disaggregated).
     # disk: as an adapter in a folder, and vLLM applies it (either mode, LoRA only, slower).
     weight_sync_method: str = "nccl"
-    # The folder of `disk`. None: /dev/shm/vivace_sync_<name of run_dir>, which is in memory.
+    # The folder of `disk`. None: a new one in /dev/shm, which is in memory. The trainer deletes it
+    # when it ends.
     weight_sync_disk_path: str | None = None
 
     # ----- evaluation -----
@@ -97,6 +101,7 @@ class TrainerConfig:
     eval_use_vllm: bool = True
 
     # ----- what is written -----
+    # When a recipe names none, load_config makes up a new one for every run (new_run_dir).
     run_dir: str = "runs/default"
     # Print and chart every so many steps. 0 or null: never.
     log_interval: int | None = 1
@@ -277,8 +282,31 @@ def load_config(path: str, changes: list[str] | tuple = ()) -> TrainerConfig:
             " Choose the algorithm with --loss and --adv"
         )
     cfg.dtype = DTYPES.get(cfg.dtype, cfg.dtype)
+    if "run_dir" not in recipe:
+        cfg.run_dir = new_run_dir(path, cfg)
     validate(cfg, processes)
     return cfg
+
+
+def new_run_dir(path: str, cfg: TrainerConfig) -> str:
+    """runs/<recipe>_<loss>_seed<seed>_<date>_<time>_<random number>"""
+    recipe = os.path.splitext(os.path.basename(path))[0]
+    now = datetime.now().strftime("%Y%m%d_%H%M%S")
+    # A random number, because a sweep can start two runs in the same second. In two containers even
+    # their process numbers can be the same.
+    number = secrets.randbelow(10**6)
+    return f"runs/{recipe}_{cfg.rl.loss_type}_seed{cfg.seed}_{now}_{number}"
+
+
+def refuse_used_folder(run_dir: str) -> None:
+    """Stop before a run writes over the results of another run."""
+    results = ("stats_*.pt", "eval_samples_*.json", "final_model")
+    found = [path for name in results for path in glob.glob(name, root_dir=run_dir)]
+    if found:
+        raise FileExistsError(
+            f"{run_dir} holds the {found[0]} of another run, and this run would write over its "
+            "results. Give this run a new folder (--run-dir) or move the old folder away."
+        )
 
 
 def validate(cfg: TrainerConfig, processes: int) -> None:

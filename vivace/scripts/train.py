@@ -15,7 +15,7 @@ from dataclasses import asdict
 
 import yaml
 
-from vivace.config import TrainerConfig, load_config
+from vivace.config import TrainerConfig, load_config, refuse_used_folder
 
 # Flag -> the setting that it changes.
 FLAGS = {
@@ -97,8 +97,11 @@ def set_environment(cfg: TrainerConfig) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     path, changes, only_print = parse_args(sys.argv[1:] if argv is None else argv)
+    rank_0 = os.environ.get("RANK", "0") == "0"         # torchrun sets RANK for every process
     try:
         cfg = load_config(path, changes)
+        if rank_0 and not only_print:
+            refuse_used_folder(cfg.run_dir)
     except (OSError, ValueError) as mistake:            # its message is enough
         sys.exit(f"vivace-train: {mistake}")
     if only_print:
@@ -107,7 +110,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     set_environment(cfg)
     from vivace.train.trainer import Trainer
-    if os.environ.get("RANK", "0") == "0":              # torchrun sets RANK for every process
+    if rank_0:
         # Before the model loads, so a run that dies while starting still says what it was.
         from vivace.utils.manifest import write_run_manifest
         write_run_manifest(cfg, cfg.run_dir)
