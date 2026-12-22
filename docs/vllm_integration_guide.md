@@ -1,27 +1,52 @@
-# vLLM Integration Guide — `full_ids` Reconstruction
+# vLLM integration guide: how `full_ids` is rebuilt from vLLM's output
 
-## The Problem
+This doc explains how the trainer turns the output of vLLM, the engine that
+samples the responses, into the token tensor that the loss code expects. Read
+it before you change the vLLM branch of `rollout_phase` or the masks in
+`compute_token_logprobs`. It compares three approaches and says which one the
+repo uses.
+
+Contents:
+
+- [The problem: vLLM returns no padded tensor](#the-problem-vllm-returns-no-padded-tensor)
+- [Re-tokenizing prompt and response as one string](#approach-1-re-tokenize-prompt-and-response-as-one-string),
+  which is broken
+- [Using vLLM's output token IDs](#approach-2-use-vllms-output-token-ids-recommended),
+  which is what the repo does
+- [Per-sequence prompt lengths](#approach-3-per-sequence-prompt-lengths-cleanest-future),
+  a later improvement
+- [Summary: which approach to use](#summary-which-approach-to-use)
+- [Checklist for the vLLM path](#checklist-for-the-vllm-path-in-rollout_phase-all-shipped)
+- [Future cleanup](#future-cleanup-encapsulate-vllm-generation-in-the-worker)
+
+## The problem: vLLM returns no padded tensor
 
 The training pipeline (`compute_token_logprobs`, `compute_loss`, `rl_step`)
-operates on `full_ids` — a tensor of token IDs shaped `[B*G, S]` containing
-**prompt + response** concatenated, left-padded. It also needs `plen` — the
-padded prompt length — so it can mask out prompt tokens from the loss.
+works on two inputs:
 
-**HF sampler gives you this for free.** `model.generate()` returns the full
-`[B*G, prompt_len + response_len]` tensor directly. `plen` is just
-`enc["input_ids"].shape[1]`. Done.
+- `full_ids` is a tensor of token IDs with shape `[B*G, S]`. Each row holds a
+  **prompt and its response** concatenated, and the rows are left-padded. B is
+  the number of prompts, G is the number of responses per prompt, and S is the
+  sequence length.
+- `plen` is the padded prompt length. The pipeline needs it to mask the prompt
+  tokens out of the loss.
 
-**vLLM gives you `RequestOutput`s.** `generate()` returns `(raw_outputs, texts)` —
-per-completion `token_ids` and `text`, no padded tensor. You must reconstruct
-`full_ids` and `plen` yourself.
+**The HF sampler gives you both for free.** The HF sampler is the alternative
+to vLLM that samples with Hugging Face's `model.generate()`. That call returns
+the full `[B*G, prompt_len + response_len]` tensor directly, and `plen` is
+just `enc["input_ids"].shape[1]`.
 
-Three approaches, ordered from simplest to most robust.
+**vLLM gives you `RequestOutput` objects.** `generate()` returns
+`(raw_outputs, texts)`. These hold the `token_ids` and the `text` of each
+completion, and no padded tensor. You must rebuild `full_ids` and `plen`
+yourself.
 
----
+There are three approaches, ordered from the simplest to the most reliable.
 
-## Approach 1: Re-tokenize prompt+response as one string
+## Approach 1: Re-tokenize prompt and response as one string
 
-**Idea:** Concatenate prompt text + response text, tokenize the whole thing.
+**Idea.** Concatenate the prompt text and the response text, and tokenize the
+whole string.
 
 ```python
 prompts_flat = [p for p in unique_prompts for _ in range(G)]
@@ -32,42 +57,41 @@ enc = tokenizer(full_texts, return_tensors="pt", padding=True)
 full_ids = enc.input_ids.to(device)
 ```
 
-**Problem 1 — plen is ambiguous:** Each response has a different length,
-so with left-padding the prompt doesn't start at the same position in every
-sequence. `plen` as a single int breaks.
+**First problem: `plen` is ambiguous.** Each response has a different length.
+With left-padding, the prompt then does not start at the same position in
+every sequence, so `plen` as a single int breaks.
 
-**Problem 2 — token boundary mismatch:** BPE/SentencePiece tokenizers
-may produce different tokens when tokenizing "promptresponse" as one string
-vs tokenizing "prompt" and "response" separately and concatenating. Example:
+**Second problem: the token boundaries do not match.** A BPE or SentencePiece
+tokenizer may produce different tokens for "promptresponse" as one string
+than for "prompt" and "response" tokenized separately and then concatenated.
+An example:
 
     prompt ends with "\n", response starts with "<"
     Separately: [..., token("\n"), token("<"), ...]
     Together:   [..., token("\n<"), ...]             ← merged into one token!
 
-This means `full_ids[:, :plen]` won't match the original prompt tokens,
-and the response mask in `compute_token_logprobs` will be off by one or
-more positions. The log-probs will be subtly wrong, the importance ratio
-will be wrong, and training will produce garbage — silently.
+As a result, `full_ids[:, :plen]` does not match the original prompt tokens,
+and the response mask in `compute_token_logprobs` is off by one or more
+positions. The log-probs are subtly wrong, the importance ratio is wrong, and
+training produces garbage without any error.
 
-**Verdict:** Don't use this approach. The token boundary problem is a
-silent correctness bug.
-
----
+**Verdict.** Do not use this approach. The token boundary problem is a silent
+correctness bug.
 
 ## Approach 2: Use vLLM's output token IDs (recommended)
 
-**Idea:** vLLM's `RequestOutput` contains `prompt_token_ids` and each
-`CompletionOutput` contains `token_ids`. Concatenate them directly — no
-re-tokenization, no boundary problem.
+**Idea.** vLLM's `RequestOutput` contains `prompt_token_ids`, and each
+`CompletionOutput` contains `token_ids`. Concatenate them directly. Nothing is
+re-tokenized, so there is no boundary problem.
 
-But there's a subtlety: you must ensure vLLM uses the **exact same
+There is one subtlety. You must make sure that vLLM uses the **exact same
 tokenization** as your HF tokenizer. The safest way is to pass
-`prompt_token_ids` to `llm.generate()` instead of raw text, so vLLM
-doesn't re-tokenize the prompt itself.
+`prompt_token_ids` to `llm.generate()` instead of raw text, so that vLLM does
+not tokenize the prompt itself.
 
 ### Step-by-step implementation
 
-**Step 1: Tokenize prompts ONCE with your HF tokenizer.**
+**Step 1: Tokenize the prompts ONCE with your HF tokenizer.**
 
 ```python
 unique_prompts = [self.env.format_prompt(ex) for ex in batch_ex]
@@ -78,7 +102,8 @@ prompt_ids_batch = prompt_enc.input_ids.tolist()   # list of list[int], shape [B
 plen = prompt_enc.input_ids.shape[1]               # single int, uniform across batch
 ```
 
-**Step 2: Pass token IDs to vLLM (not raw text), leading pads stripped.**
+**Step 2: Pass token IDs to vLLM (not raw text), with the leading pads
+stripped.**
 
 ```python
 # vLLM has no attention_mask: fed the pads it conditions on them and diverges from HF.
@@ -90,7 +115,7 @@ outputs, _ = self.rollout_worker.generate(
 )
 ```
 
-**Step 3: Collect response token IDs; right-pad them.**
+**Step 3: Collect the response token IDs and right-pad them.**
 
 ```python
 all_resp_ids, responses = [], []
@@ -116,34 +141,36 @@ full_ids = torch.tensor(all_ids, device=self.device)
 ```
 
 **Why this works:**
-- `plen` is still a single int: prompts were padded to the same length in
-  step 1 and responses on the right, so every response starts at target
-  index `plen - 1`.
-- The loss mask needs no forward pass:
-  `build_response_mask(plen, S, response_lengths)` is `[plen-1, plen-1+resp_len)`.
-- `compute_token_logprobs` masks left pads with `1 - cumprod(is_pad)` and right
-  pads with `pos < plen + resp_len`, then sets `position_ids = cumsum(mask) - 1`
-  so RoPE starts at 0 on the first real token — the positions vLLM used on the
-  stripped prompt. Without it, a differently padded batch shifts every rotary
-  angle and HF/vLLM logprobs disagree.
+
+- `plen` is still a single int. The prompts were padded to the same length in
+  step 1, and the responses are padded on the right. So every response starts
+  at target index `plen - 1`.
+- The loss mask needs no forward pass.
+  `build_response_mask(plen, S, response_lengths)` is the range
+  `[plen-1, plen-1+resp_len)`.
+- `compute_token_logprobs` masks the left pads with `1 - cumprod(is_pad)` and
+  the right pads with `pos < plen + resp_len`. It then sets
+  `position_ids = cumsum(mask) - 1`, so that RoPE (the rotary position
+  encoding) starts at 0 on the first real token. Those are the positions that
+  vLLM used on the stripped prompt. Without this, a differently padded batch
+  shifts every rotary angle, and the HF and vLLM log-probs disagree.
 
 ### Why strip the pads instead of letting vLLM see them?
 
-Correctness, not efficiency. HF masks pads via `attention_mask`; vLLM has no
-such input, so `[pad ... pad | prompt]` yields different logits than `[prompt]`
-and the rollout policy no longer matches what `compute_token_logprobs` scores.
-The padded `prompt_ids_batch` still builds `full_ids`, so `plen` stays one int;
-per-sequence prompt lengths (Approach 3) would drop the padding entirely.
-
----
+The reason is correctness, not efficiency. HF masks the pads with
+`attention_mask`. vLLM has no such input, so `[pad ... pad | prompt]` yields
+different logits than `[prompt]`, and the rollout policy no longer matches
+what `compute_token_logprobs` scores. The padded `prompt_ids_batch` still
+builds `full_ids`, so `plen` stays one int. Per-sequence prompt lengths (the
+third approach) would drop the padding entirely.
 
 ## Approach 3: Per-sequence prompt lengths (cleanest, future)
 
-**Idea:** Change `plen` from a single `int` to a tensor `[B*G]` where
-each entry is the (un-padded) prompt length for that sequence. This
-removes all padding-related workarounds.
+**Idea.** Change `plen` from a single `int` to a tensor of shape `[B*G]`, in
+which each entry is the un-padded prompt length of that sequence. This removes
+all the workarounds for padding.
 
-Requires changing `compute_token_logprobs`'s mask logic from:
+It requires a change of the mask logic in `compute_token_logprobs`, from:
 
 ```python
 start = max(prompt_len - 1, 0)        # single int
@@ -158,25 +185,28 @@ for i in range(B):
     mask[i, start:] = ...
 ```
 
-(or vectorized with `torch.arange` broadcasting)
+The loop can also be vectorized with `torch.arange` broadcasting.
 
 **Benefits:**
-- vLLM receives un-padded prompts (no wasted compute on padding tokens)
-- Works naturally with variable-length prompts (multi-turn, tool-use)
-- Cleaner conceptually
+
+- vLLM receives un-padded prompts, so no compute is wasted on padding tokens.
+- It works naturally with prompts of variable length (multi-turn, tool-use).
+- It is conceptually cleaner.
 
 **Cost:**
-- Touches the `compute_token_logprobs` API (everything that passes `plen`
-  needs updating)
-- The vectorized mask construction is trickier to get right
 
-**Recommendation:** Implement Approach 2 now. Move to Approach 3 when
-you add multi-turn or tool-use (where prompts genuinely have different
-lengths within a batch).
+- It touches the API of `compute_token_logprobs`. Everything that passes
+  `plen` needs updating.
+- The vectorized mask construction is trickier to get right.
 
----
+**Recommendation.** Implement Approach 2 now. Move to Approach 3 when you add
+multi-turn or tool-use, where prompts really have different lengths within a
+batch.
 
-## Summary
+## Summary: which approach to use
+
+The table gives, for each approach, whether it is correct, how complex it is
+and when to use it.
 
 | Approach | Correctness | Complexity | When to use |
 |----------|-------------|------------|-------------|
@@ -184,36 +214,47 @@ lengths within a batch).
 | 2. vLLM token IDs + uniform plen | Correct | Medium | Now |
 | 3. Per-sequence plen | Correct + efficient | Higher | Multi-turn / tool-use |
 
-**Approach 2 is what ships** (`rollout_phase`, vLLM branch). The key steps:
-1. Tokenize prompts with HF tokenizer → `prompt_ids_batch`, `plen`
-2. Strip leading pads; pass `prompt_token_ids=` to `rollout_worker.generate`
-3. Record `response_lengths`; right-pad `completion.token_ids`
-4. `full_ids` = padded prompt + padded response
-5. `plen` stays a single int; `build_response_mask` is the loss mask, no forward needed
+**Approach 2 is what the repo uses** (`rollout_phase`, vLLM branch). Its key
+steps:
 
----
+1. Tokenize the prompts with the HF tokenizer. This gives `prompt_ids_batch`
+   and `plen`.
+2. Strip the leading pads and pass `prompt_token_ids=` to
+   `rollout_worker.generate`.
+3. Record `response_lengths` and right-pad `completion.token_ids`.
+4. Build `full_ids` from the padded prompt and the padded response.
+5. `plen` stays a single int. `build_response_mask` is the loss mask, and no
+   forward pass is needed.
 
 ## Checklist for the vLLM path in rollout_phase (all shipped)
 
-- [x] Build `unique_prompts` (B prompts, NOT repeated G times)
-- [x] Tokenize with HF tokenizer → `prompt_ids_batch`, `plen`; strip leading pads for vLLM
-- [x] `rollout_worker.generate(prompt_token_ids=..., n=G)` — vLLM handles G-duplication internally
-- [x] Flatten outputs: `[B][G]` → `[B*G]` for token IDs and response strings; record `response_lengths`
-- [x] Build `examples` list: `[ex for ex in batch_ex for _ in range(G)]` (same as HF path)
-- [x] Construct `full_ids`: padded prompt + right-padded response
-- [x] Compute rewards, advantages, ref_logp — identical to HF path (`old_logp` comes from `rl_step`'s epoch-1 forward)
-- [x] Pack micro_batch dict — same keys as HF path
+Every item of this list is implemented. Together the items describe what the
+vLLM branch of `rollout_phase` does, in order.
 
----
+- [x] Build `unique_prompts`: B prompts, NOT repeated G times.
+- [x] Tokenize with the HF tokenizer to get `prompt_ids_batch` and `plen`, and
+  strip the leading pads for vLLM.
+- [x] Call `rollout_worker.generate(prompt_token_ids=..., n=G)`. vLLM handles
+  the G responses per prompt internally.
+- [x] Flatten the outputs from `[B][G]` to `[B*G]`, for the token IDs and the
+  response strings, and record `response_lengths`.
+- [x] Build the `examples` list as `[ex for ex in batch_ex for _ in range(G)]`,
+  the same as in the HF path.
+- [x] Construct `full_ids` from the padded prompt and the right-padded
+  response.
+- [x] Compute rewards, advantages and ref_logp exactly as in the HF path.
+  `old_logp` comes from the epoch-1 forward of `rl_step`.
+- [x] Pack the micro_batch dict with the same keys as in the HF path.
 
 ## Future cleanup: encapsulate vLLM generation in the worker
 
-Half done. `VLLMRolloutWorker.generate()` accepts `prompt_token_ids` and
-`rollout_phase` calls it (no more reaching into `rollout_worker.llm`), but it
-returns the raw `RequestOutput`s, so `rollout_phase` still reads
-`completion.token_ids` / `completion.text` itself.
+This cleanup is half done. `VLLMRolloutWorker.generate()` accepts
+`prompt_token_ids`, and `rollout_phase` calls it and no longer reaches into
+`rollout_worker.llm`. But it returns the raw `RequestOutput` objects, so
+`rollout_phase` still reads `completion.token_ids` and `completion.text`
+itself.
 
-Remaining step:
+The remaining step is to give it this signature:
 
 ```python
 def generate(self, prompt_token_ids: list[list[int]], *,
@@ -223,6 +264,7 @@ def generate(self, prompt_token_ids: list[list[int]], *,
     """Returns (response_texts[B][G], response_token_ids[B][G][T])"""
 ```
 
-and the `full_ids` construction moves into the worker or a shared helper. Low
-priority: the raw-output access is three lines, and `verify_weights_match` reads
-`outputs[0].outputs[0].logprobs`, so the raw return has a second caller.
+The construction of `full_ids` would then move into the worker or a shared
+helper. This has low priority, for two reasons. The raw-output access is three
+lines. And `verify_weights_match` reads `outputs[0].outputs[0].logprobs`, so
+the raw return value has a second caller.
