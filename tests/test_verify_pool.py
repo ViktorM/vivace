@@ -11,6 +11,9 @@ import signal
 import threading
 import time
 
+# A new worker is a copy of this process. With the library loaded here it is ready at once.
+# Otherwise it loads it first, and on a busy machine that takes longer than the test waits.
+import math_verify  # noqa: F401
 import pytest
 
 import vivace.rewards as rewards
