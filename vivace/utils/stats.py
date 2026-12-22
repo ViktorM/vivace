@@ -35,12 +35,12 @@ class TrainingStats:
     grad_norms: list[float] = field(default_factory=list)
     alive_rates: list[float] = field(default_factory=list)
     # --- distribution diagnostics (collapse / runaway detection) ---
-    reward_std: list[float] = field(default_factory=list)      # std of rewards across B*G — drops to 0 on mode collapse
+    reward_std: list[float] = field(default_factory=list)      # std of rewards across B*G — 0 when all responses earn the same: all right, all wrong, or identical
     reward_max: list[float] = field(default_factory=list)      # any sample solving the problem?
     reward_min: list[float] = field(default_factory=list)       # is the floor rising?
     length_mean: list[float] = field(default_factory=list)      # mean response length (response tokens)
-    length_std: list[float] = field(default_factory=list)       # drops to 0 alongside reward_std → identical outputs
-    length_max: list[float] = field(default_factory=list)       # = max_new_tokens every time → model never stops
+    length_std: list[float] = field(default_factory=list)       # 0 together with reward_std → identical outputs (mode collapse)
+    length_max: list[float] = field(default_factory=list)       # the longest response; one that is cut off is enough to reach max_new_tokens (cap_rates counts them)
     length_min: list[float] = field(default_factory=list)       # → 1 means model learned to output one token and stop
     cap_rates: list[float] = field(default_factory=list)        # fraction of rollouts hitting max_new_tokens — leading indicator of length-gaming
     advantage_std: list[float] = field(default_factory=list)    # ~0 means no learning signal (all samples equally good/bad)
@@ -284,11 +284,13 @@ def plot_health(stats: TrainingStats, title: str = "") -> None:
     wrong — mode collapse, dead advantages, runaway lengths.
 
     Panels:
-        (0,0) reward_std + advantage_std  — both dropping to 0 = mode collapse
+        (0,0) reward_std + advantage_std  — both 0 = nothing to learn: all responses earn the same
+                                            (all right, all wrong, or identical; then length_std is 0 too)
         (0,1) reward_max / reward_min     — ceiling rising? floor rising?
         (0,2) format_rates                — model still producing valid output?
         (1,0) length_mean + length_std    — distribution of response lengths
-        (1,1) length_max / length_min     — hitting max_tokens? one-token responses?
+        (1,1) length_max / length_min     — one response at max_new_tokens is normal (cap_rates counts
+                                            them); one-token responses?
         (1,2) entropies                   — policy diversity (duplicate from main grid,
                                             but useful to see next to length/reward)
     """
