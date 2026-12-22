@@ -32,6 +32,8 @@ RIGHT = [
     (r"\frac{1}{2}", r"$\frac{1}{2}.$"),
     ("x^2+1", r"The polynomial is \[ x^2 + 1. \]"),
     ("5", r"\(5\)."),
+    # the reference ends with a full stop
+    (r"-\frac{5}{3}.", r"$-\frac{5}{3}$"),
     # no delimiters
     (r"\frac{14}{3}", r"\frac{14}{3}"),
     (r"2\sqrt{3}", r"2\sqrt{3}"),

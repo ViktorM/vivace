@@ -270,7 +270,8 @@ def _math_correct(gt: str, pred: str, tol: float = 1e-6) -> bool:
     """
     if not gt or not pred:
         return False
-    gt_s, pred_s = gt.strip(), pred.strip()
+    # A few MATH references end with a full stop or a comma: "-\frac{5}{3}."
+    gt_s, pred_s = gt.strip().rstrip(".,;"), pred.strip()
     if _PURE_NUM_RE.match(gt_s) and _PURE_NUM_RE.match(pred_s):
         # Decimal, not float: integers past 2**53 must not round onto each other.
         return abs(Decimal(gt_s) - Decimal(pred_s)) < Decimal(str(tol))
