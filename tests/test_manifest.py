@@ -6,7 +6,7 @@ from vivace.config import load_config
 from vivace.envs.revisions import DATASET_REVISIONS
 from vivace.utils.manifest import write_run_manifest
 
-COLO = "vivace/configs/gsm8k/dapo_0.5b_colo.yaml"
+COLO = "experiments/gsm8k_0.5b.yaml"
 
 
 def test_manifest_records_config_versions_and_pins(tmp_path):

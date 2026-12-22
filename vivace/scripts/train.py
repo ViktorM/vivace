@@ -1,6 +1,6 @@
 """Command line of a training run.
 
-    vivace-train --config vivace/configs/gsm8k/dapo_0.5b_colo.yaml --lr 3e-5 --set rl.top_p=1
+    vivace-train --config experiments/gsm8k_0.5b.yaml --lr 3e-5 --set rl.top_p=1
 
 Every setting can be changed with `--set field=value`. The most used ones also have a flag of their
 own. The command line beats the recipe, and `--set` beats a flag.

@@ -16,7 +16,7 @@ set -u
 REPO=/home/viktor/Projects/Research/vivace
 DATE_TAG=$(date +%Y%m%d_%H%M)
 STATUS_LOG=/tmp/vivace_gsm8k_3seed_status.log
-CFG_DIR=${REPO}/vivace/configs/experiments/v1_1.5b
+RECIPE=${REPO}/experiments/gsm8k_1.5b.yaml
 
 ALGOS=(grpo dr_grpo gspo dapo cispo)
 # Spread seeds (not consecutive) — with the cfg.seed + 1000*rank derivation these
@@ -30,7 +30,6 @@ echo "  5 algos x 3 seeds = 15 runs at Qwen2.5-1.5B / gsm8k" >> "${STATUS_LOG}"
 
 for seed in "${SEEDS[@]}"; do
   for algo in "${ALGOS[@]}"; do
-    cfg=${CFG_DIR}/${algo}_1.5b_gsm8k.yaml
     group="overnight-1.5b-gsm8k-${DATE_TAG}_${algo}"
     run_dir="runs/v1_1.5b/${algo}_1.5b_gsm8k_seed${seed}_${DATE_TAG}"
     name="${algo}_seed${seed}"
@@ -38,7 +37,7 @@ for seed in "${SEEDS[@]}"; do
     echo "=== $(date +%H:%M:%S) :: ${name} ==="
     CUDA_VISIBLE_DEVICES=0,1 ${REPO}/.venv/bin/torchrun --nproc_per_node=2 --master-port=29500 \
       -m vivace.scripts.train \
-      --config ${cfg} \
+      --config ${RECIPE} --algo ${algo} \
       --set "seed=${seed}" \
       --run-dir ${run_dir} \
       --wandb-group ${group}

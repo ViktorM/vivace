@@ -1,0 +1,7 @@
+# As gsm8k_1.5b.yaml, with the 3B model.
+base: gsm8k_1.5b.yaml
+model_name: Qwen/Qwen2.5-3B
+# Awake, vLLM has 5.8 GB of weights and the trainer the same again. 0.5 ran out of memory on a card
+# that also held a desktop session of about 4 GB.
+gpu_memory_utilization: 0.42
+vllm_max_num_seqs: 64          # 64 responses x 1,536 tokens fit in the 4.5 GB that are left

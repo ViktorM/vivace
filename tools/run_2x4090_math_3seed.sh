@@ -16,7 +16,7 @@ set -u
 REPO=/home/viktor/Projects/Research/vivace
 DATE_TAG=$(date +%Y%m%d_%H%M)
 STATUS_LOG=/tmp/vivace_math_3seed_status.log
-CFG_DIR=${REPO}/vivace/configs/experiments/v1_1.5b
+RECIPE=${REPO}/experiments/math_1.5b.yaml
 
 ALGOS=(gspo dapo cispo dr_grpo)
 SEEDS=(7 13 42)
@@ -29,7 +29,6 @@ echo "  eval: gsm8k, math500, aime24, aime25, aime26 (AIME @ 4096 tokens)" >> "$
 
 for seed in "${SEEDS[@]}"; do
   for algo in "${ALGOS[@]}"; do
-    cfg=${CFG_DIR}/${algo}_1.5b_math.yaml
     group="math-1.5b-${DATE_TAG}_${algo}"
     run_dir="runs/math3seed/${algo}_1.5b_math_seed${seed}_${DATE_TAG}"
     name="${algo}_seed${seed}"
@@ -37,7 +36,7 @@ for seed in "${SEEDS[@]}"; do
     echo "=== $(date +%H:%M:%S) :: ${name} ==="
     CUDA_VISIBLE_DEVICES=0,1 ${REPO}/.venv/bin/torchrun --nproc_per_node=2 --master-port=29500 \
       -m vivace.scripts.train \
-      --config ${cfg} \
+      --config ${RECIPE} --algo ${algo} \
       --set "seed=${seed}" \
       --run-dir ${run_dir} \
       --wandb-group ${group}

@@ -10,8 +10,8 @@ import pytest
 from vivace.config import FIELD_TYPES, RLConfig, load_config, refuse_used_folder
 from vivace.scripts.train import FLAGS, main, parse_args, set_environment
 
-COLO = "vivace/configs/gsm8k/dapo_0.5b_colo.yaml"
-DISAGG = "vivace/configs/gsm8k/dapo_2x4090.yaml"
+COLO = "experiments/gsm8k_0.5b.yaml"
+DISAGG = "experiments/gsm8k_1.5b_disaggregated.yaml"
 
 
 def _cfg(*overrides):

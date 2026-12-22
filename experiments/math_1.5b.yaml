@@ -1,0 +1,47 @@
+# Five algorithms on MATH with the same settings: the MATH part of the table in docs/v1_results.md.
+# Two GPUs of 24 GB.
+#   torchrun --nproc_per_node=2 -m vivace.scripts.train --config experiments/math_1.5b.yaml \
+#       --algo gspo --seed 7
+# One trainer instead, with vLLM on the second GPU:
+#   vivace-train --config experiments/math_1.5b.yaml --algo gspo --mode disaggregated \
+#       --gpu-mem-util 0.8
+#
+# A step, on each of the two GPUs:
+#   samples     8 problems with 8 responses each
+#   trains on   the 4 with the largest reward differences: 1 of 2 in each of 4 passes
+# The run:
+#   reward      2 for the right answer, up to 1 for the format
+#   trained     a LoRA adapter of rank 16 on the q, k, v and o matrices of every attention layer
+#   lr          up to its value in 10 steps, then a cosine down to 20 % of it
+model_name: Qwen/Qwen2.5-1.5B
+env_name: math                 # MATH; env_kwargs: {corpus: deepmath} takes a larger set
+algo_name: dapo
+max_prompt_tokens: 512         # longer prompts are left out of training
+
+rl:
+  batch_size: 1
+  group_size: 8
+  grad_accum_steps: 4
+  optim_epochs: 2
+  max_new_tokens: 768
+  temperature: 0.7
+# The five runs differ only in these settings. clip_high, adam_beta2 and adam_eps are the values of
+# the DAPO and the CISPO paper: RLConfig in vivace/algos/types.py says what they do.
+algos:
+  grpo:    {loss_type: grpo,    adv_type: grpo, lr: 3.0e-5, kl_coef: 0.04}
+  dr_grpo: {loss_type: dr_grpo, adv_type: rloo, lr: 3.0e-5, kl_coef: 0.0}
+  gspo:    {loss_type: gspo,    adv_type: rloo, lr: 4.0e-5, kl_coef: 0.01}
+  dapo:    {loss_type: dapo,    adv_type: rloo, lr: 3.0e-5, kl_coef: 0.01, clip_high: 0.28}
+  cispo:   {loss_type: cispo,   adv_type: rloo, lr: 3.0e-5, kl_coef: 0.01,
+            adam_beta2: 0.95, adam_eps: 1.0e-15}
+
+num_steps: 200
+eval_interval: 50
+eval_n: -1
+eval_envs: [gsm8k, math500, aime24, aime25, aime26]
+# GSM8K has 1,024 too: a model that was trained on MATH writes long solutions.
+eval_max_new_tokens: [1024, 1024, 4096, 4096, 4096]
+gradient_checkpointing: true
+gpu_memory_utilization: 0.65   # 0.7 ran out of memory when a desktop session held 2.4 GB
+vllm_max_model_len: 4608       # 512 prompt tokens + 4,096 for AIME
+vllm_max_num_seqs: 64          # about 129 MB of KV cache per response

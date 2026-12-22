@@ -1,0 +1,34 @@
+# GSM8K with one trainer on two GPUs of 24 GB: the trainer on GPU 0, vLLM on GPU 1. So neither has
+# to sleep while the other works.
+#   vivace-train --config experiments/gsm8k_1.5b_disaggregated.yaml
+# Without torchrun: vivace starts vLLM itself. Two trainers need four GPUs, and then
+# torchrun --nproc_per_node=2.
+#
+# A step, on every trainer:
+#   samples     8 problems with 8 responses each
+#   trains on   the 4 with the largest reward differences: 1 of 2 in each of 4 passes
+# The run:
+#   reward      2 for the right answer, up to 1 for the format, 0.25 for a whole number
+#   trained     a LoRA adapter of rank 16 on the q, k, v and o matrices of every attention layer
+#   lr          up to its value in 10 steps, then a cosine down to 20 % of it
+model_name: Qwen/Qwen2.5-1.5B
+env_name: gsm8k
+mode: disaggregated
+
+rl:
+  loss_type: dapo
+  adv_type: rloo
+  batch_size: 1
+  group_size: 8
+  grad_accum_steps: 4
+  optim_epochs: 2
+  max_new_tokens: 256
+  temperature: 0.9
+  lr: 3.0e-5
+  kl_coef: 0.01
+  clip_high: 0.28              # as in the DAPO paper, see RLConfig in vivace/algos/types.py
+
+num_steps: 200
+eval_n: 500
+eval_interval: 50
+gpu_memory_utilization: 0.8    # vLLM has its GPU for itself
