@@ -1,49 +1,218 @@
-"""tools/ scripts: the parts that run without a GPU."""
+"""vivace-eval and the rescoring tool, without a GPU and without a download."""
 
-import importlib.util
 import json
+import os
 import runpy
 import sys
-from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 from vivace.envs import make_env
 from vivace.envs.base import Example
-from vivace.envs.gsm8k import GSM8KEnv
+from vivace.scripts import eval as vivace_eval
 
 
 def response(answer: str) -> str:
     return f"<think>\nx\n</think>\n<answer>\n{answer}\n</answer>"
 
 
-def _load_tool(name: str):
-    path = Path(__file__).resolve().parents[1] / "tools" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"tools_{name}", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+# ---------------------------------------------------------- vivace-eval
 
 
-def test_pass_at_k_tool_scores_gsm8k_like_the_env():
-    tool = _load_tool("pass_at_k")
-    # A MATH-trained policy answers GSM8K with a box inside the answer block.
-    # GSM8KEnv.is_correct accepts it (the matcher behind eval/gsm8k/accuracy_pct);
-    # the tool reports a number meant to be compared with that one.
-    resp = "<think>\n6 * 3 = 18\n</think>\n<answer>\nShe makes \\boxed{18} dollars.\n</answer>"
-    assert GSM8KEnv().is_correct(resp, Example(problem="p", answer="18"))
-    assert tool.is_correct("gsm8k", resp, "18")
+def test_context_holds_the_longest_prompt_and_the_whole_budget():
+    """vLLM ends a response at its context limit. With too small a limit a long answer is cut."""
+
+    def tokenizer(texts):
+        return {"input_ids": [list(text) for text in texts]}        # one token for a character
+
+    prompts = ["a" * 900, "b" * 10]
+    needed = vivace_eval.context_needed(tokenizer, prompts, max_new_tokens=1024)
+    assert needed >= 900 + 1024
 
 
-def test_pass_at_k_tool_sizes_the_context_from_token_counts():
-    tool = _load_tool("pass_at_k")
+@pytest.fixture
+def adapter(tmp_path, monkeypatch):
+    """adapter(name, rank) makes the folder of an adapter."""
+    monkeypatch.chdir(tmp_path)
 
-    class _CharTokenizer:                      # one token a character: three times the old chars/3 estimate
-        def __call__(self, texts):
-            return {"input_ids": [list(range(len(t))) for t in texts]}
+    def make(name, rank=16):
+        os.makedirs(name)
+        (tmp_path / name / "adapter_config.json").write_text(json.dumps({"r": rank}))
+        return name
 
-    # The longest prompt (900 tokens) plus the whole output budget must fit.
-    assert tool.context_needed(_CharTokenizer(), ["a" * 900, "b" * 10], max_new_tokens=1024) >= 900 + 1024
+    return make
+
+
+@pytest.fixture
+def engine_calls(monkeypatch, adapter):
+    """vllm.LLM as a stand-in. Every prompt gets the answers 1, 1, 2, with an adapter 3, 1, 1.
+
+    Every set has two problems, with the answers 1 and 2. The adapter `broken` stops the engine.
+    The value of the fixture is a list: its start, then its calls as (prompts, budgets, adapter).
+    """
+    adapter("folder")
+    monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD", raising=False)
+    checkers = []
+    monkeypatch.setattr(vivace_eval, "warm_verify_pool", lambda: checkers.append("started"))
+
+    def tokenizer(texts):
+        return {"input_ids": [[0]] * len(texts)}
+
+    monkeypatch.setattr("transformers.AutoTokenizer.from_pretrained", lambda name: tokenizer)
+    problems = [Example("p", "1"), Example("q", "2")]
+    for name in ("math500", "aime24"):
+        monkeypatch.setattr(type(make_env(name)), "load_split", lambda self, split: problems)
+    calls = []
+
+    class LLM:
+        def __init__(self, **settings):
+            assert checkers, "vLLM starts threads. After that no process can be forked safely"
+            method = os.environ["VLLM_WORKER_MULTIPROC_METHOD"]
+            assert method == "spawn", "a forked engine keeps the pipes of the checkers open"
+            calls.append("starts in " + settings["dtype"])
+
+        def collective_rpc(self, method):
+            assert method == "end_with_the_run"
+
+        def generate(self, prompts, settings, lora_request):
+            if lora_request == ("broken", "folder"):
+                raise RuntimeError("this adapter cannot be loaded")
+            calls.append((len(prompts), [s.max_tokens for s in settings], lora_request))
+            answers = ["3", "1", "1"] if lora_request else ["1", "1", "2"]
+            outputs = [SimpleNamespace(text=response(a), token_ids=[0] * 7) for a in answers]
+            outputs = outputs[:settings[0].n]
+            return [SimpleNamespace(outputs=outputs) for _ in prompts]
+
+    def lora_request(name, number, path):
+        return name, path
+
+    vllm = ModuleType("vllm")
+    vllm_lora = ModuleType("vllm.lora.request")
+    vllm.LLM = LLM
+    vllm.SamplingParams = SimpleNamespace
+    vllm_lora.LoRARequest = lora_request
+    monkeypatch.setitem(sys.modules, "vllm", vllm)
+    monkeypatch.setitem(sys.modules, "vllm.lora.request", vllm_lora)
+    return calls
+
+
+def test_vivace_eval_scores_base_and_adapter_on_all_sets_in_one_call_each(tmp_path, engine_calls):
+    """Two sets, and three samples for each problem. Each has 7 tokens, all that math500 allows."""
+    out = tmp_path / "scores.json"
+    vivace_eval.main([
+        "--model", "m",
+        "--adapter", "mine=folder",
+        "--dtype", "float32",
+        "--sets", "math500", "aime24",
+        "--max-new-tokens", "7", "100",
+        "--samples", "3",
+        "--temperature", "1",
+        "--out", str(out),
+    ])
+    longest_first = [100, 100, 7, 7]
+    assert engine_calls == [
+        "starts in float32",
+        (4, longest_first, None),
+        (4, longest_first, ("mine", "folder")),
+    ], "one call for each model, with the prompts of both sets"
+
+    results = json.loads(out.read_text())["results"]
+    # The budget, then in percent: right samples, problems with a right sample, right majorities,
+    # and answers that use up the whole budget.
+    names = ("max_new_tokens", "mean", "any", "vote", "cut_off")
+    scores = [(r["model"], r["set"], *(round(r[name], 1) for name in names)) for r in results]
+    assert scores == [
+        ("base", "math500", 7, 50, 100, 50, 100),
+        ("base", "aime24", 100, 50, 100, 50, 0),
+        ("mine", "math500", 7, 33.3, 50, 50, 100),
+        ("mine", "aime24", 100, 33.3, 50, 50, 0),
+    ]
+
+
+def test_no_base_scores_only_the_adapters(engine_calls):
+    options = ["--samples", "3", "--temperature", "1", "--adapter", "mine=folder", "--no-base"]
+    vivace_eval.main(["--model", "m", *options])
+    assert [adapter for _, _, adapter in engine_calls[1:]] == [("mine", "folder")]
+
+
+@pytest.mark.parametrize("n, scored", [("1", 1), ("2", 2), ("0", 2), ("-1", 2)])
+def test_vivace_eval_scores_the_first_n_problems(engine_calls, n, scored):
+    """0 and less mean all problems, as in the setting `eval_n` of a recipe."""
+    vivace_eval.main(["--model", "m", "--samples", "3", "--temperature", "1", "--n", n])
+    assert [prompts for prompts, _, _ in engine_calls[1:]] == [scored]
+    assert vivace_eval.parse_args(["--model", "m"]).n == 0, "without --n it scores the whole set"
+
+
+def test_a_model_that_fails_leaves_the_answers_of_the_models_before_it(tmp_path, engine_calls):
+    """One model can take an hour. Here the folder of the file is a new one."""
+    out = tmp_path / "scores" / "math.json"
+    command = ["--model", "m", "--samples", "3", "--temperature", "1", "--out", str(out)]
+    with pytest.raises(RuntimeError, match="cannot be loaded"):
+        vivace_eval.main([*command, "--adapter", "mine=folder", "--adapter", "broken=folder"])
+    assert [r["model"] for r in json.loads(out.read_text())["results"]] == ["base", "mine"]
+
+
+def test_a_full_disk_leaves_the_answers_that_are_written(tmp_path, engine_calls, monkeypatch):
+    """The file is written again after every model, with the answers of all models so far."""
+    out, written = tmp_path / "math.json", []
+    whole = json.dump
+
+    def dump(content, file, **options):
+        written.append(content)
+        if len(written) == 2:
+            file.write('{"args":')
+            raise OSError("No space left on device")
+        whole(content, file, **options)
+
+    monkeypatch.setattr(vivace_eval.json, "dump", dump)
+    with pytest.raises(OSError, match="No space left"):
+        vivace_eval.main(["--model", "m", "--out", str(out), "--adapter", "mine=folder"])
+    assert [r["model"] for r in json.loads(out.read_text())["results"]] == ["base"]
+
+
+@pytest.mark.parametrize("ranks, room", [([16], 16), ([16, 48], 64), ([256, 8], 256)])
+def test_vllm_gets_room_for_the_largest_adapter(adapter, ranks, room):
+    """It takes only certain sizes. With too little room it stops after the base model's answers."""
+    folders = [adapter(f"rank_{rank}", rank) for rank in ranks]
+    assert vivace_eval.max_lora_rank(folders) == room
+
+
+def test_a_missing_adapter_stops_before_the_engine_starts(engine_calls):
+    with pytest.raises(FileNotFoundError, match="no_such_folder/adapter_config.json"):
+        vivace_eval.main(["--model", "m", "--adapter", "mine=no_such_folder"])
+    assert engine_calls == []
+
+
+def test_one_greedy_answer_has_one_score(engine_calls, capsys):
+    """Without several samples `any` and `vote` would only repeat it."""
+    vivace_eval.main(["--model", "m"])
+    assert capsys.readouterr().out.split("  ") == [
+        "model base", "set math500", "problems 2", "samples 1", "max_new_tokens 1024",
+        "mean 50.00", "mean_tokens 7.00", "cut_off 0.00\n",
+    ]
+
+
+def test_a_file_that_cannot_be_written_stops_before_the_engine_starts(tmp_path, engine_calls):
+    command = ["--model", "m", "--samples", "3", "--temperature", "1"]
+    with pytest.raises(IsADirectoryError):
+        vivace_eval.main([*command, "--out", str(tmp_path)])
+    assert engine_calls == []
+
+
+@pytest.mark.parametrize("mistake, message", [
+    # Greedy answers are all the same. vLLM refuses them too, but only after the model has loaded.
+    (["--samples", "3"], "--samples above 1 needs a --temperature above 0"),
+    (["--sets", "math500", "aime24", "aime25", "--max-new-tokens", "10", "100"], "one budget, or"),
+    (["--adapter", "runs/my_run/final_model"], "NAME=DIR"),
+    (["--no-base"], "no model to score"),
+], ids=["greedy-samples", "budgets", "adapter", "no-model"])
+def test_a_command_that_cannot_work_stops_before_the_engine(engine_calls, capsys, mistake, message):
+    """Starting vLLM takes a minute and more."""
+    with pytest.raises(SystemExit):
+        vivace_eval.main(["--model", "m", *mistake])
+    assert message in capsys.readouterr().err
+    assert engine_calls == []
 
 
 # ---------------------------------------------------------- tools/rescore_evals.py

@@ -13,6 +13,7 @@ This page is for someone new to the repo. Contents:
 - [Install](#install)
 - [Run a first training](#run-a-first-training)
 - [The two execution modes](#the-two-execution-modes)
+- [Score a model without a training run](#score-a-model-without-a-training-run)
 - [Benchmark results](#benchmark-results)
 - [The CISPO recipe](#the-cispo-recipe)
 - [Repository layout](#repository-layout)
@@ -201,6 +202,17 @@ A recipe names only what differs from the defaults. These stand in `vivace/confi
 `torchrun --nproc_per_node`. Its first lines say how to start it, what a step samples and what it trains on.
 Recipes of older experiments are in `vivace/configs/`.
 
+## Score a model without a training run
+
+```bash
+vivace-eval --model Qwen/Qwen2.5-1.5B --adapter mine=runs/<run>/final_model --sets math500 aime26 \
+    --max-new-tokens 1024 --out scores.json
+```
+
+It scores the base model and every adapter on all sets, with the prompt and the check of the trainer. With
+`--samples 8 --temperature 1` it also prints how many problems have a right answer among the eight (`any`) and
+how many are right by majority (`vote`).
+
 ## Benchmark results
 
 The benchmark ran five algorithms with 3 seeds each (7, 13, 42): Qwen2.5-1.5B base, LoRA r=16, 200 steps,
@@ -313,7 +325,7 @@ vivace/                    # installable package
 │   ├── checkpointing.py   # stubs (only the final adapter is saved)
 │   └── distributed.py     # init, ranks, barriers, metric reduction
 ├── configs/               # recipes of older experiments
-└── scripts/               # train (vivace-train), plot; sft/eval are stubs
+└── scripts/               # vivace-train, vivace-eval, plot; sft is a stub
 experiments/               # the recipes (YAML)
 tests/                     # pytest unit tests + GPU scripts: weight sync, vLLM↔HF probe, run compare
 tools/                     # launch scripts, seed tables, plots, re-scoring

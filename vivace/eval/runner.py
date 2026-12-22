@@ -13,12 +13,47 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 import torch
 
+from vivace.envs import Env, Example
 from vivace.envs.math import _extract_boxed
 from vivace.rewards import extract_answer, to_float
+
+
+@dataclass
+class EvalSet:
+    name: str
+    env: Env
+    problems: list[Example]
+    max_new_tokens: int
+
+
+def answer_in_one_call(sets: list[EvalSet], generate: Callable) -> list[list]:
+    """One list for each set, in the order of `sets`. It holds one item for each problem of the set,
+    in the order of the problems.
+
+    `generate(prompts, budgets)` answers the prompts of all sets in one call. It returns one item
+    for each prompt. The longest budgets come first: a few long answers that start last would keep
+    the whole call waiting.
+    """
+    longest_first = sorted(range(len(sets)), key=lambda i: -sets[i].max_new_tokens)
+    prompts, budgets = [], []
+    for i in longest_first:
+        for problem in sets[i].problems:
+            prompts.append(sets[i].env.format_prompt(problem))
+            budgets.append(sets[i].max_new_tokens)
+    answers = generate(prompts, budgets) if prompts else []
+
+    answers_of_set, start = {}, 0
+    for i in longest_first:
+        end = start + len(sets[i].problems)
+        answers_of_set[i] = answers[start:end]
+        start = end
+    return [answers_of_set[i] for i in range(len(sets))]
 
 
 @torch.no_grad()

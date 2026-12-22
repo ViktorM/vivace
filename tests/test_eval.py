@@ -8,7 +8,7 @@ ground truth as wrong regardless of the response.
 from vivace.envs.base import Example
 from vivace.envs.gsm8k import GSM8KEnv
 from vivace.envs.math500 import MATH500Env
-from vivace.eval.runner import evaluate_model, maj_at_k
+from vivace.eval.runner import EvalSet, answer_in_one_call, evaluate_model, maj_at_k
 
 
 def _resp(answer: str) -> str:
@@ -127,6 +127,29 @@ def test_maj_at_k_keeps_different_boxed_answers_apart():
     # Pooling notations must not pool answers: two votes for 6 beat one for 5.
     samples = [_resp("\\boxed{6}"), _resp("$\\boxed{6}$"), _resp("5")]
     assert maj_at_k([samples], [_ex("5")], env, k=3) == 0.0
+
+
+# --- one call for all sets ----------------------------------------------------
+
+def test_every_set_gets_its_own_answers_in_the_order_of_its_problems():
+    """An answer that lands at another problem is graded as wrong.
+
+    Here one set comes twice, with two budgets. So its name does not tell the answers apart.
+    """
+    problems = [Example(problem=f"m{i}", answer="1") for i in range(3)]
+    short, long = (EvalSet("math500", MATH500Env(), problems, budget) for budget in (10, 99))
+    calls = []
+
+    def generate(prompts, budgets):
+        calls.append(budgets)
+        names = [prompt.split("Problem: ")[1].strip() for prompt in prompts]
+        return list(zip(names, budgets))
+
+    assert answer_in_one_call([short, long], generate) == [
+        [("m0", 10), ("m1", 10), ("m2", 10)],
+        [("m0", 99), ("m1", 99), ("m2", 99)],
+    ]
+    assert calls == [[99, 99, 99, 10, 10, 10]], "one call, the long answers first"
 
 
 # --- evaluate_model: empty shard ---------------------------------------------
