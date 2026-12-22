@@ -2,15 +2,15 @@
 import json
 import re
 
+from vivace.config import load_config
 from vivace.envs.revisions import DATASET_REVISIONS
-from vivace.scripts.train import build_trainer_config, load_config
 from vivace.utils.manifest import write_run_manifest
 
 COLO = "vivace/configs/gsm8k/dapo_0.5b_colo.yaml"
 
 
 def test_manifest_records_config_versions_and_pins(tmp_path):
-    cfg = build_trainer_config(load_config(COLO))
+    cfg = load_config(COLO)
     path = write_run_manifest(cfg, str(tmp_path / "run"), argv=["vivace-train", "--config", COLO])
     m = json.loads(open(path).read())
     assert m["config"]["model_name"] == cfg.model_name

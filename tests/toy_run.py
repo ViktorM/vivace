@@ -416,7 +416,8 @@ class Engine:
 vivace.rollout.vllm_worker.VLLMRolloutWorker = Engine
 
 import vivace.train.trainer  # noqa: E402  (imports the worker by name)
-from vivace.scripts.train import build_trainer_config  # noqa: E402
+from vivace.algos.types import RLConfig  # noqa: E402
+from vivace.config import TrainerConfig  # noqa: E402
 
 # ---------------------------------------------------------- the training pass, written down
 
@@ -461,14 +462,13 @@ vivace.train.trainer.rl_step = recorded_rl_step
 
 # ---------------------------------------------------------- the run
 
-cfg = build_trainer_config(
-    {
-        **settings,
-        "model_name": model_path,
-        "run_dir": os.path.join(out, "run"),
-        # The default goes by the last part of run_dir, which is the same in all these runs.
-        "weight_sync_disk_path": os.path.join(out, "adapter"),
-    }
+settings["rl"] = RLConfig(**settings["rl"])
+cfg = TrainerConfig(
+    **settings,
+    model_name=model_path,
+    run_dir=os.path.join(out, "run"),
+    # The default goes by the last part of run_dir, which is the same in all these runs.
+    weight_sync_disk_path=os.path.join(out, "adapter"),
 )
 os.makedirs(cfg.run_dir, exist_ok=True)
 trainer = vivace.train.trainer.Trainer(cfg)

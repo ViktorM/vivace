@@ -1,10 +1,16 @@
-"""The settings of a run."""
+"""The settings of a run: what they are, and how a recipe becomes settings.
+
+Imports no torch, so a mistake in a recipe shows in a tenth of a second and not after the model and
+vLLM have loaded.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
-from vivace.algos.types import RLConfig
+import yaml
+
+from vivace.algos.types import RLConfig, validate_rl_config
 
 
 @dataclass
@@ -84,16 +90,16 @@ class TrainerConfig:
 
     # ----- evaluation -----
     eval_n: int = 500                               # problems of each set; 0 or less: all of them
-    # Every so many steps. 0: only before and after training. Steps count from 0, so the
+    # Every so many steps. 0 or null: only before and after training. Steps count from 0, so the
     # evaluation "50" comes after 51 steps. The last one has the number num_steps.
-    eval_interval: int = 50
+    eval_interval: int | None = 50
     eval_batch_size: int = 32                       # only without vLLM
     eval_use_vllm: bool = True
 
     # ----- what is written -----
     run_dir: str = "runs/default"
-    # Print and chart every so many steps. 0: never.
-    log_interval: int = 1
+    # Print and chart every so many steps. 0 or null: never.
+    log_interval: int | None = 1
     wandb_project: str = "vivace"
     wandb_run_name: str | None = None               # None: the name of run_dir
     # The same for all seeds of a recipe: W&B plots them together.
@@ -107,3 +113,89 @@ class TrainerConfig:
     sft_warmup_steps: int = 0
     eval_gpus: list[int] = field(default_factory=list)      # a vLLM of its own for the evaluation
     tensor_parallel_size: int = 1                   # several GPUs for one vLLM; only 1 works
+
+
+# The declared types as text: "float", "list[str] | None".
+FIELD_TYPES = {f.name: f.type for f in fields(TrainerConfig)}
+FIELD_TYPES |= {f"rl.{f.name}": f.type for f in fields(RLConfig)}
+
+
+def typed(name: str, value):
+    """`value` in the declared type of field `name`.
+
+    YAML reads 3e-5 as text and 2026-09-01 as a date. It reads `on` and `off` as True and False, so
+    a name like that needs quotes in a recipe.
+    """
+    declared = FIELD_TYPES.get(name)
+    if declared is None:
+        raise ValueError(f"unknown setting {name!r}")
+    kind, *others = declared.split(" | ")
+    if value is None and "None" in others:
+        return None
+    if isinstance(value, list) and others and others[0].startswith("list"):
+        kind = others[0]                        # env_name and env_kwargs: one entry for each set
+
+    wanted = "true or false" if kind == "bool" else kind
+    got = "no value" if value is None else repr(value)
+    wrong = ValueError(f"setting {name!r} expects {wanted}, got {got}")
+    # For a switch every text would count as true, also "false".
+    if value is None or isinstance(value, bool) != (kind == "bool"):
+        raise wrong
+    if kind in ("int", "float"):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise wrong from None
+        if kind == "int" and not number.is_integer():
+            raise wrong
+        return int(number) if kind == "int" else number
+    if kind.startswith(("list", "tuple")):
+        entries = value if isinstance(value, (list, tuple)) else [value]
+        entry_type = {"list[int]": int, "list[dict]": dict}.get(kind, str)
+        if any(type(entry) is not entry_type for entry in entries):
+            raise wrong
+        return tuple(entries) if kind == "tuple" else entries
+    if isinstance(value, list) or isinstance(value, dict) != (kind == "dict"):
+        raise wrong
+    return str(value) if kind == "str" else value
+
+
+def apply_change(recipe: dict, change: str) -> None:
+    """Write one `field=value` into the recipe.
+
+    A dot reaches into a block: `rl.lr=3e-5`, `env_kwargs.min_difficulty=3`. Text and numbers are
+    taken as they stand, so a run can be called `[best] run` or `#5`. The rest is YAML: `null`,
+    `true`, `[gsm8k, math500]`, `{corpus: deepmath}`.
+    """
+    name, eq, raw = change.partition("=")
+    if not eq:
+        raise ValueError(f"--set expects FIELD=VALUE, got: {change!r}")
+    declared, value = FIELD_TYPES.get(name, ""), raw.strip()
+    as_it_stands = declared.startswith(("str", "int", "float")) and value not in ("", "~", "null")
+    if not as_it_stands or ("list" in declared and value.startswith("[")):
+        value = yaml.safe_load(value)
+    *path, key = name.split(".")
+    block = recipe
+    for part in path:
+        if block.get(part) is None:
+            block[part] = {}
+        block = block[part]
+        if not isinstance(block, dict):
+            raise ValueError(f"--set {name}: {part!r} is not a block of the recipe")
+    block[key] = value
+
+
+def load_config(path: str, changes: list[str] | tuple = ()) -> TrainerConfig:
+    """The settings of a run: the recipe, a YAML file, and then the changes of the command line.
+
+    A change is a text like `rl.lr=3e-5`.
+    """
+    with open(path) as f:
+        recipe = yaml.safe_load(f)
+    recipe["rl"] = dict(recipe.get("rl") or {})
+    for change in changes:
+        apply_change(recipe, change)
+
+    rl = RLConfig(**{k: typed(f"rl.{k}", v) for k, v in recipe.pop("rl").items()})
+    validate_rl_config(rl)
+    return TrainerConfig(rl=rl, **{k: typed(k, v) for k, v in recipe.items()})
