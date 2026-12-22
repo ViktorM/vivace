@@ -352,7 +352,7 @@ sampled answer.
 
 | Aspect                | Disaggregated                       | Colocated                                |
 |---|---|---|
-| Config                | `math/cispo_2x80GB.yaml`            | `math/cispo_2x80GB_colo.yaml`            |
+| Recipe                | `vivace/configs/math/cispo_2x80GB.yaml` | `experiments/math_1.5b_80gb.yaml`    |
 | `--nproc_per_node`    | `1`                                 | `2`                                      |
 | GPU 0                 | trainer                             | trainer + vLLM (sleep/wake)              |
 | GPU 1                 | vLLM rollout                        | trainer + vLLM (sleep/wake)              |
@@ -372,7 +372,7 @@ torchrun --nproc_per_node=1 -m vivace.scripts.train \
 
 # Colocated — DDP across ranks, trainer + vLLM on every rank, --nproc_per_node=2
 torchrun --nproc_per_node=2 -m vivace.scripts.train \
-    --config vivace/configs/math/cispo_2x80GB_colo.yaml \
+    --config experiments/math_1.5b_80gb.yaml \
     --wandb-group cispo_math_qw25_1.5b_ep2_lr2e5_colo_<hw> \
     --run-dir /workspace/checkpoints/cispo_math_colo_<hw>_$(date +%Y%m%d_%H%M%S)
 ```
@@ -521,7 +521,7 @@ in total) to validate the image and the config. Then switch to 2× H100 for the
 actual research runs and the seed sweeps.
 
 For Phase 2 (4× and 8×), raise `--gpu-count` and use
-`math/cispo_{4x,8x}80GB_colo.yaml` (`--nproc_per_node=4`/`8`, 256/512
+`experiments/math_1.5b_80gb.yaml` (`--nproc_per_node=4`/`8`, 256/512
 trajectories per step). Run all scaling points on one 8-GPU node, on subsets
 of its GPUs (`cluster_support.md`).
 

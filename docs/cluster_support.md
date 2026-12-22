@@ -250,7 +250,7 @@ This phase produced a Docker image and a validated run on two rented cards.
 
 We skipped a 1× disaggregated baseline, because real vivace runs use at least
 2 GPUs: the trainer and vLLM are on separate cards, as on the desktop.
-`math/cispo_1x80GB_colo.yaml` is the 1× point instead. It is colocated and
+`experiments/math_1.5b_80gb.yaml` on one GPU is the 1× point instead. It is colocated and
 belongs to Phase 2.
 
 1. `docker/Dockerfile` builds the image.
@@ -282,16 +282,16 @@ belongs to Phase 2.
 
 This phase measures how training scales from one GPU to eight.
 
-The configs `math/cispo_{1x,2x,4x,8x}80GB_colo.yaml` give every rank the same
+The recipe `experiments/math_1.5b_80gb.yaml` gives every rank the same
 work: batch size 4, group size 8 and 2 accumulation steps, which is 64
 trajectories per rank per step. The global batch is therefore 64 × the number
 of ranks: 64 / 128 / 256 / 512 trajectories per step. That is 1×–8× the 64 of
 the v1 benchmark. `math/cispo_2x80GB.yaml` is the disaggregated counterpart at 64
 trajectories per step.
 
-One setting still differs: the 2× recipe allows 1,024 new tokens per answer, the
-other three 768. Pass `--max-new-tokens 768` for the 2× point, so that every GPU
-does the same work at all four points.
+It is one file for all four points, so every GPU does the same work at each of
+them. An answer may have 1,024 new tokens. For 768, pass
+`--max-new-tokens 768 --set vllm_max_model_len=1280`.
 
 1. Run all four points on **one 8-GPU node**, on a subset of its GPUs for the
    smaller points. Never run them as four separate cloud invocations, because

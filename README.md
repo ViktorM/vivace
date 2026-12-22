@@ -123,43 +123,35 @@ Qwen2.5-1.5B across two.
 The trainer and vLLM share one device.
 
 ```bash
-python -m vivace.scripts.train \
-    --config vivace/configs/gsm8k/dapo_0.5b_colo.yaml \
-    --num-steps 200 \
-    --run-dir "runs/colo_$(date +%Y%m%d_%H%M%S)"
+vivace-train --config experiments/gsm8k_0.5b.yaml
 ```
 
-Accuracy rises from a 0% baseline to about 43% in 200 steps. This was measured on the 2×4090 DDP variant of
-this config. The single-GPU run sees half the batch per step.
+Accuracy rises from a 0% baseline to about 43% in 200 steps. This was measured on two RTX 4090. One GPU sees
+half the batch per step. vLLM sleeps during each train phase, so rollouts get most of the GPU.
 
-The config uses `weight_sync_method: ipc`. vLLM sleeps during each train phase, so rollouts get most of the
-GPU.
+`--algo gspo` or `--algo cispo` picks another row of the recipe's table `algos`.
 
 ### Disaggregated: two GPUs
 
 The trainer runs on GPU 0 and vLLM on GPU 1.
 
 ```bash
-python -m vivace.scripts.train \
-    --config vivace/configs/gsm8k/dapo_2x4090.yaml \
-    --num-steps 200 \
-    --run-dir "runs/disagg_$(date +%Y%m%d_%H%M%S)"
+vivace-train --config experiments/gsm8k_1.5b_disaggregated.yaml
 ```
 
-This recipe trains Qwen2.5-1.5B with LoRA. It uses `weight_sync_method: nccl`, a direct GPU-to-GPU broadcast.
+This recipe trains Qwen2.5-1.5B with LoRA. The new weights go from GPU to GPU over NCCL.
 
 ### Smoke test
 
 The smoke test is the colocated recipe cut to a few steps.
 
 ```bash
-python -m vivace.scripts.train \
-    --config vivace/configs/gsm8k/dapo_0.5b_colo.yaml \
-    --num-steps 5 \
-    --run-dir "runs/smoke_$(date +%Y%m%d_%H%M%S)"
+vivace-train --config experiments/gsm8k_0.5b.yaml --num-steps 5
 ```
 
-Set `WANDB_MODE=disabled` if you want to skip wandb.
+Every run gets a folder of its own, `runs/<recipe>_<loss>_seed<seed>_<date>_<time>_<random number>`, or the
+one that `--run-dir` names. A folder that already holds a run is refused. `--print-config` prints every
+setting and stops. Set `WANDB_MODE=disabled` if you want to skip wandb.
 [docs/running_experiments.md](docs/running_experiments.md) has the full launch pattern, the sync-method
 overrides and the comparison commands.
 
@@ -176,9 +168,8 @@ GPUs and uses CUDA IPC for zero-copy weight sync on the same device.
 GPU 0: [ trainer ] <-> [ vllm worker ]   (single-GPU)
 ```
 
-Set the weight sync to `ipc` in colocated configs, as the shipped `gsm8k/` and `math/` ones do. The code
-default `nccl` is rejected at start-up for shared-GPU layouts, because NCCL cannot connect two ranks
-(processes of a distributed job) on one device. `disk` works for LoRA only and is a slower fallback.
+The weight sync is `ipc`, and a recipe need not say so. `nccl` is refused here, because NCCL cannot connect
+two ranks (processes of a distributed job) on one device. `disk` works for LoRA only and is a slower fallback.
 
 ### Disaggregated
 
@@ -194,20 +185,28 @@ The weight sync is `nccl`, the default. `disk` works for LoRA only and is a fall
 
 ### Which config to start from
 
-The table names a starting config for your situation. Paths are relative to `vivace/configs/`.
+The table names a recipe for your situation.
 
-| where you are | use | what it runs |
-|---|---|---|
-| 1 GPU, debugging | `gsm8k/dapo_0.5b_colo.yaml` | colocated, IPC, 0.5B |
-| 2 GPUs, faster | `gsm8k/dapo_2x4090.yaml` | disaggregated, NCCL, 1.5B |
-| 2 GPUs, full fine-tuning | `gsm8k/grpo_0.5b_full.yaml` | disaggregated, NCCL, 0.5B without LoRA. It exercises the full-weight sync path but does not train yet: bf16 weights at lr 1e-6 round almost every update away. It needs fp32 master weights. |
-| MATH instead of GSM8K | `math/cispo_2x4090.yaml` | disaggregated, NCCL, 1.5B |
+| where you are | use |
+|---|---|
+| 1 GPU of 24 GB, first run | `experiments/gsm8k_0.5b.yaml` |
+| 2 GPUs of 24 GB, one trainer | `experiments/gsm8k_1.5b_disaggregated.yaml` |
+| 2 GPUs of 24 GB, five algorithms | `experiments/gsm8k_1.5b.yaml`, or `gsm8k_3b.yaml` |
+| MATH instead of GSM8K | `experiments/math_1.5b.yaml`, or `math_3b.yaml` |
+| every weight instead of LoRA | `experiments/gsm8k_0.5b_all_weights.yaml` (not run yet) |
+| 1, 2, 4 or 8 GPUs of 80 GB | `experiments/math_1.5b_80gb.yaml` |
+
+A recipe names only what differs from the defaults. These stand in `vivace/config.py`, and those of the block
+`rl` in `vivace/algos/types.py`. A recipe does not list its GPUs: their number follows from
+`torchrun --nproc_per_node`. Its first lines say how to start it, what a step samples and what it trains on.
+Recipes of older experiments are in `vivace/configs/`.
 
 ## Benchmark results
 
 The benchmark ran five algorithms with 3 seeds each (7, 13, 42): Qwen2.5-1.5B base, LoRA r=16, 200 steps,
-2×4090 (`vivace/configs/experiments/v1_1.5b/`). The table gives greedy accuracy in percent on the full eval
-split, as mean ± sample standard deviation. The gsm8k column was trained on gsm8k, the math500 column on MATH.
+2×4090 (`experiments/gsm8k_1.5b.yaml` and `math_1.5b.yaml`). The table gives greedy accuracy in percent on the
+full eval split, as mean ± sample standard deviation. The gsm8k column was trained on gsm8k, the math500
+column on MATH.
 
 | algo | gsm8k | math500 |
 |---|---|---|
@@ -277,6 +276,7 @@ The tree shows where each part of the code lives.
 
 ```
 vivace/                    # installable package
+├── config.py              # the settings of a run, how a recipe is read, what is refused
 ├── algos/                 # Training methods (the math)
 │   ├── types.py           # RolloutBatch, RLConfig, SFTConfig, preset factories
 │   ├── policy_gradient.py # Composable PG zoo (GRPO, Dr.GRPO, DAPO, GSPO, RLOO, CISPO)
@@ -312,10 +312,11 @@ vivace/                    # installable package
 │   ├── ipc_sync.py        # CUDA IPC same-GPU sync (colocated)
 │   ├── checkpointing.py   # stubs (only the final adapter is saved)
 │   └── distributed.py     # init, ranks, barriers, metric reduction
-├── configs/               # YAML recipes; experiments/v1_1.5b/ = benchmark configs
+├── configs/               # recipes of older experiments
 └── scripts/               # train (vivace-train), plot, bench_eval; sft/eval are stubs
+experiments/               # the recipes (YAML)
 tests/                     # pytest unit tests + GPU scripts: weight sync, vLLM↔HF probe, run compare
-tools/                     # config generator, launch scripts, seed tables, plots, re-scoring
+tools/                     # launch scripts, seed tables, plots, re-scoring
 docker/                    # cu13 devel image + push.sh
 docs/                      # v1_results, IMPLEMENTATION_NOTES, running_experiments, ...
 ```
@@ -328,7 +329,7 @@ A new loss is one branch in one function:
 2. Add a new branch to the `if/elif` ladder in `compute_loss`. Most variants are 5-15 lines.
 3. Add the new value to the comment that lists the `loss_type` values in `RLConfig` and to the set of accepted
    names in `validate_rl_config` (both in `vivace/algos/types.py`).
-4. Optionally add a YAML preset under `vivace/configs/`.
+4. Optionally add a row to the table `algos` of a recipe in `experiments/`.
 
 That is all: no registry, no plugin file, no new files. Variants compose with any `adv_type` automatically.
 For example, `loss_type` gspo with `adv_type` rloo gives GSPO with leave-one-out advantages without writing

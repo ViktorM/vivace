@@ -144,7 +144,7 @@ from the v1 benchmark plan and `cluster_support.md`:
 
 Changes and additions:
 
-1. **Two scaling curves, not one.** The existing `math/cispo_{1,2,4,8}x80GB_colo.yaml` family is *weak*
+1. **Two scaling curves, not one.** The existing recipe `experiments/math_1.5b_80gb.yaml` is *weak*
    scaling: 64 traj per rank, so the global batch grows with N. Add *strong* scaling: the global batch is
    fixed at 512 traj/step, and grad_accum shrinks with N. Strong scaling is what "best performance for a
    fixed recipe" means. Weak scaling is the batch-size study. Report both speedup curves, plus the accuracy at

@@ -342,19 +342,20 @@ vivace has three methods. You pick one with `weight_sync_method` in the YAML
 config or with `--weight-sync-method` on the command line:
 
 - **`nccl`** is for disaggregated mode only, in which the trainer and vLLM are
-  on separate GPUs. It is the default in the code. It broadcasts directly from
+  on separate GPUs. It is the default there. It broadcasts directly from
   GPU to GPU through vLLM's `collective_rpc` and Pattern A
   (`StatelessProcessGroup` + `PyNcclCommunicator`). NCCL refuses two ranks on
   the same device, so init rejects it for colocated mode.
-- **`ipc`** is what the colocated YAML configs set, and init rejects it
-  elsewhere. Colocated means that the trainer and vLLM share a GPU. The
+- **`ipc`** is the default in colocated mode, and init rejects it elsewhere.
+  Colocated means that the trainer and vLLM share a GPU. The
   trainer takes CUDA IPC handles for its fused and base buffers once at init.
   vLLM's worker opens them and copies with a same-device memcpy each step. It
   is ~26% faster in wall-clock time than disk at 200 steps on Qwen2.5-0.5B
   with LoRA. See `vivace/utils/ipc_sync.py`.
-- **`disk`** is the fallback, for LoRA only. It saves the adapter to
-  `/dev/shm/vivace_sync_<tag>` by default, and vLLM reloads it with
-  `update_lora`. It works in any topology and is the slowest.
+- **`disk`** is the fallback, for LoRA only. It saves the adapter to a folder of
+  its own in `/dev/shm` by default, and vLLM reloads it with `update_lora`. The
+  trainer deletes this folder when it ends. `disk` works in any topology and is
+  the slowest.
 
 vivace does not use Ray orchestration (verl, OpenRLHF), an HTTP weight push
 (slime) or separate trainer and rollout pools. A single-process trainer with a
@@ -408,8 +409,8 @@ variable is **required** on vLLM 0.19–0.34, where it is off by default
 user-defined callables through `collective_rpc`. The worker thread then fails
 silently, and the trainer hangs at the TCP rendezvous.
 
-`train.py::_maybe_enable_vllm_callable_rpc` sets it for `nccl` and `ipc`
-before `Trainer` builds the vLLM subprocess. Any other script that ships
+`train.py::set_environment` sets it for `nccl` and `ipc` before `Trainer`
+builds the vLLM subprocess. Any other script that ships
 callables through `collective_rpc` must set it before vLLM spawns, or you must
 export it in the shell.
 
