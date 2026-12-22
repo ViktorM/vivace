@@ -1592,8 +1592,9 @@ class Trainer:
                     print("    " + " ".join(aux))
                     log_metrics(step_metrics_for_wandb(
                         metrics, perf,
-                        rollout_time=rollout_t.dt, train_time=train_t.dt, step_time=step_t.dt,
-                        tokens_per_sec=perf_info["tokens_per_sec"], lr=cur_lr,
+                        rollout_time=perf["rollout_time"], train_time=perf["train_time"],
+                        step_time=perf["step_time"], tokens_per_sec=perf["tokens_per_sec"],
+                        lr=cur_lr,
                         kl_measured=self.cfg.rl.kl_coef != 0.0,
                         adaptive_sampling=self.cfg.rl.adaptive_sampling,
                         reward_components=self._last_reward_components,
