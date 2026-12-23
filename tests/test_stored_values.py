@@ -262,7 +262,6 @@ def child(folder: str, path: str) -> None:
             attn_implementation="eager",
             use_vllm=False,
             eval_use_vllm=False,
-            weight_sync_method="ipc",
             lora_rank=4,
             lora_alpha=6,
             max_prompt_tokens=8,

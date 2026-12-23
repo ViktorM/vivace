@@ -15,8 +15,6 @@ import math
 import os
 import random
 import shutil
-import socket
-import threading
 import time
 from copy import deepcopy
 
@@ -46,7 +44,7 @@ from vivace.utils.logging import (
 )
 from vivace.utils.perf import Timer, throughput
 from vivace.utils.profiling import ProfilingConfig, create_profiler, export_and_summarize
-from vivace.utils.weight_sync import fill_merged_buffers, sender_broadcast_loop
+from vivace.utils.weight_sync import allocate_merged_buffers, fill_merged_buffers, lora_layers
 from vivace.utils.distributed import is_main_process, barrier, init_distributed, reduce_metrics
 from vivace.utils.checkpointing import save_checkpoint
 
@@ -62,30 +60,6 @@ def _set_seed(seed: int):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-
-
-def _find_free_port(rank_hint: int = 0) -> int:
-    """Pick a free loopback port for the one-shot NCCL rendezvous at startup.
-
-    Each disagg trainer rank calls this independently, and a naive port-0 grab
-    can hand two ranks the same just-released port. Try the rank-spaced range
-    29600 + 10*rank_hint .. +9 first, fall back to OS allocation if all ten are
-    busy; single-rank runs start at 29600.
-    """
-    base = 29600 + rank_hint * 10
-    for candidate in range(base, base + 10):
-        try:
-            s = socket.socket()
-            s.bind(("localhost", candidate))
-            s.close()
-            return candidate
-        except OSError:
-            continue
-    s = socket.socket()
-    s.bind(("localhost", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def compile_layers(model, **options) -> None:
@@ -194,7 +168,7 @@ class Trainer:
 
     def __init__(self, cfg: TrainerConfig):
         """Build model, tokenizer, env, rollout backend, optimizer, stats, and
-        (optionally) the NCCL weight-sync comm.
+        the buffers of the weight copy.
 
         Wrap order for LoRA + DDP: load base -> .to(device) -> peft wrap -> DDP.
         DDP registers params at construction, so peft must precede it; other orders
@@ -251,7 +225,7 @@ class Trainer:
             self.rollout_devices = [torch.device("cpu")]
             self.device = self.trainer_devices[0]
         if self.device.type == "cuda":
-            # Bare torch.cuda.synchronize() (Timer, the pre-IPC-copy sync) and the memory
+            # Bare torch.cuda.synchronize() (Timer) and the memory
             # stats act on the *current* device, which stays cuda:0 in a single-process
             # run unless set — wrong for trainer_gpus=[1].
             torch.cuda.set_device(self.device)
@@ -303,6 +277,12 @@ class Trainer:
                 target_modules=list(cfg.lora_target_modules),
             )
             self.model = get_peft_model(self.model, self.lora_config)
+            found = [name for name, _ in lora_layers(self.model)]
+            missing = [target for target in cfg.lora_target_modules
+                       if not any(name.endswith(f".{target}.weight") for name in found)]
+            if missing:                     # peft says nothing as long as one of the names is right
+                raise ValueError(f"lora_target_modules: no layer of {cfg.model_name} "
+                                 f"is called {' or '.join(missing)}")
             self.model.print_trainable_parameters()
             # With LoRA the base model IS the reference — use
             # `with model.disable_adapter():` in rollout_phase to forward
@@ -381,17 +361,13 @@ class Trainer:
         self.compiled_ref = self.ref_model  # None with LoRA: compiled_model with disable_adapter()
 
         if cfg.use_vllm:
-            # vLLM needs Punica (enable_lora=True) only for the disk path (adapters via
-            # LoRARequest). nccl/ipc merge on the trainer and ship merged base weights, so
-            # vLLM runs pure base generation — and enable_lora=True would re-parent its
-            # linear weights under `.base_layer.weight`, breaking name matching in the sync loop.
-            vllm_enable_lora = cfg.use_lora and cfg.weight_sync_method == "disk"
             self.rollout_worker = VLLMRolloutWorker(
                 model_name=cfg.model_name,
                 gpu_ids=[cfg.rollout_gpus[local_rank]],
                 gpu_memory_utilization=cfg.gpu_memory_utilization,
                 dtype=cfg.dtype,
-                enable_lora=vllm_enable_lora,
+                # Only then does vLLM get the adapter itself. Otherwise it gets the merged weights.
+                enable_lora=cfg.weight_sync_method == "disk",
                 colocated=(cfg.mode == "colocated"),
                 enforce_eager=cfg.enforce_eager,
                 max_model_len=cfg.vllm_max_model_len,
@@ -484,93 +460,6 @@ class Trainer:
             # )
             pass
 
-        # ----- Weight-sync param filter -----
-        # LoRA changes ONLY the target-module weights — embeddings, norms,
-        # untargeted MLPs, and all biases are bit-identical to what vLLM loaded
-        # from disk at init. Sync only what moves (~6x less NCCL traffic / IPC
-        # copying at r=16 on qkvo). Full FT: no filter.
-        self._sync_filter = None
-        if cfg.use_lora:
-            _targets = tuple(cfg.lora_target_modules)
-
-            def _sync_filter(name, _p, _targets=_targets):
-                return any(name.endswith(f".{t}.weight") for t in _targets)
-
-            self._sync_filter = _sync_filter
-
-        # ----- NCCL weight sync setup (one-time, Pattern A) -----
-        # Pattern A = StatelessProcessGroup (TCP rendezvous) + PyNcclCommunicator.
-        # See docs/training_theory.md and docs/weight_sync_approaches.md.
-        self._nccl_sync_state = None
-        if cfg.weight_sync_method == "nccl" and self.rollout_worker is not None:
-            from vllm.distributed.utils import StatelessProcessGroup
-            from vllm.distributed.device_communicators.pynccl import PyNcclCommunicator
-            from vivace.utils.weight_sync import (
-                allocate_fused_buffers, allocate_merged_buffers, build_param_specs,
-                validate_filter_coverage,
-            )
-
-            host, port = "localhost", _find_free_port(rank_hint=local_rank)
-            world_size = 2   # 1 trainer + 1 vLLM worker at TP=1; bump when scaling
-
-            # Worker-side init runs inside the vLLM subprocess via collective_rpc.
-            # collective_rpc blocks the caller until the function returns on the
-            # worker, so we run it on a background thread while the trainer's own
-            # StatelessProcessGroup.create is called concurrently on the main
-            # thread. Both sides must be in their create() call at the same time
-            # for the TCP rendezvous to complete.
-            worker_err: list[BaseException] = []
-            def _trigger_worker_init():
-                try:
-                    self.rollout_worker.init_weight_sync(
-                        master_addr=host, master_port=port,
-                        trainer_rank=0, worker_rank_offset=1, world_size=world_size,
-                    )
-                except BaseException as e:
-                    worker_err.append(e)
-                    print(f"[trainer init] worker-side NCCL init failed: {e!r}", flush=True)
-
-            worker_thread = threading.Thread(target=_trigger_worker_init, daemon=True)
-            worker_thread.start()
-
-            # Trainer-side rendezvous. If the worker errored, the trainer's
-            # TCPStore will time out — surface the worker error first.
-            try:
-                pg = StatelessProcessGroup.create(
-                    host=host, port=port, rank=0, world_size=world_size,
-                    store_timeout=30,
-                )
-            except BaseException:
-                if worker_err:
-                    raise RuntimeError(
-                        f"NCCL rendezvous failed because the vLLM worker errored: {worker_err[0]!r}"
-                    ) from worker_err[0]
-                raise
-            trainer_comm = PyNcclCommunicator(group=pg, device=self.device)
-
-            worker_thread.join(timeout=60)
-            if worker_err:
-                raise worker_err[0]
-
-            # Build broadcast specs from the (peft-wrapped) model. For LoRA, each sync
-            # fills the merged buffers (base + B@A, base untouched) and broadcasts those
-            # under the base weights' canonical names, so vLLM (enable_lora=False on this
-            # path) receives the full policy. Full FT broadcasts the live params.
-            specs, fusion_map = build_param_specs(self.model, filter_fn=self._sync_filter, fuse=True)
-            if self._sync_filter is not None:
-                validate_filter_coverage(specs, fusion_map, cfg.lora_target_modules)
-            fused_buffers = allocate_fused_buffers(self.model, specs, self.device)
-            merged = allocate_merged_buffers(self.model) if cfg.use_lora else None
-            self._nccl_sync_state = {
-                "specs": specs,
-                "fusion_map": fusion_map,
-                "fused_buffers": fused_buffers,
-                "merged": merged,
-                "comm": trainer_comm,
-                "pg": pg,
-            }
-            print(f"[trainer init] NCCL weight sync ready: {len(specs)} params")
-
         # Resolve disk-sync path once. Default: a folder of this run in /dev/shm
         # (RAM-backed tmpfs). If /dev/shm isn't a dir (non-Linux) or user supplied
         # a path, use that instead.
@@ -586,32 +475,11 @@ class Trainer:
         else:
             self._resolved_sync_disk_path = os.path.join(cfg.run_dir, "adapter_sync")
 
-        # IPC sync state. Same-GPU zero-copy via CUDA IPC handles.
-        self._ipc_sync_state = None
-        if cfg.weight_sync_method == "ipc" and self.rollout_worker is not None:
-            from vivace.utils.weight_sync import (
-                allocate_fused_buffers, allocate_merged_buffers, build_param_specs,
-                validate_filter_coverage,
-            )
-            from vivace.utils.ipc_sync import pack_ipc_handles
-
-            specs, fusion_map = build_param_specs(self.model, filter_fn=self._sync_filter, fuse=True)
-            if self._sync_filter is not None:
-                validate_filter_coverage(specs, fusion_map, cfg.lora_target_modules)
-            fused_buffers = allocate_fused_buffers(self.model, specs, self.device)
-            merged = allocate_merged_buffers(self.model) if cfg.use_lora else None
-            # Build IPC handles ONCE: the merged and fused buffers are preallocated,
-            # so their storages are stable across the run. vLLM keeps these handles
-            # open for the whole run.
-            handles = pack_ipc_handles(self.model, specs, fusion_map, fused_buffers, merged=merged)
-            self.rollout_worker.init_ipc_sync(handles, specs)
-            self._ipc_sync_state = {
-                "specs": specs,
-                "fusion_map": fusion_map,
-                "fused_buffers": fused_buffers,
-                "merged": merged,
-            }
-            print(f"[trainer init] IPC weight sync ready: {len(specs)} params")
+        # Buffers on vLLM's GPU for the trained weights. vLLM's process opens them once.
+        if self.rollout_worker is not None and cfg.weight_sync_method != "disk":
+            gpu = f"cuda:{cfg.rollout_gpus[local_rank]}" if torch.cuda.is_available() else None
+            self._merged_buffers = allocate_merged_buffers(self._inner_model, gpu)
+            self.rollout_worker.connect_trainer(self._merged_buffers)
 
         _print_training_info(cfg, self.model, self.trainer_devices, self.rollout_devices)
         if cfg.weight_sync_method == "disk":
@@ -1056,14 +924,10 @@ class Trainer:
     def sync_weights(self) -> None:
         """Push trainer weights to the rollout worker.
 
-        Dispatches on `cfg.weight_sync_method`:
-          - "disk": LoRA adapter save + vLLM LoRARequest reload. Simple, slow,
-                   always works. Requires `cfg.use_lora=True`.
-          - "nccl": GPU->GPU broadcast via vLLM collective_rpc. Fast, supports
-                   full FT; disaggregated only (NCCL can't pair two ranks on one
-                   GPU). See vivace/utils/weight_sync.py.
-          - "ipc":  vLLM aliases the trainer's GPU buffers, colocated only.
-                   See vivace/utils/ipc_sync.py.
+        `weight_sync_method: shared`: base + B @ A goes through buffers in GPU memory
+        (vivace/utils/weight_sync.py). Without LoRA the weights themselves do.
+        `disk`: the adapter goes into a folder, and vLLM adds it to its own base model. This is
+        slower. It uses nothing of the other way, so it can check it.
 
         No-op only when there's no rollout worker (HF sampler shares weights by
         reference). Colocated mode still needs sync: vLLM runs in a separate
@@ -1076,15 +940,9 @@ class Trainer:
 
         if self.cfg.weight_sync_method == "disk":
             self._sync_weights_disk()
-        elif self.cfg.weight_sync_method == "nccl":
-            self._sync_weights_nccl()
-        elif self.cfg.weight_sync_method == "ipc":
-            self._sync_weights_ipc()
-        else:
-            raise ValueError(
-                f"unknown weight_sync_method {self.cfg.weight_sync_method!r}, "
-                f"expected 'disk', 'nccl', or 'ipc'"
-            )
+            return
+        fill_merged_buffers(self._inner_model, self._merged_buffers)
+        self.rollout_worker.load_trainer_weights()
 
     def _sync_weights_disk(self) -> None:
         """Disk LoRA sync: rank 0 saves; after the barrier each rank's vLLM reloads.
@@ -1093,80 +951,12 @@ class Trainer:
         every step and never needs to persist to real disk. Override by setting
         cfg.weight_sync_disk_path to a regular path.
         """
-        if not self.cfg.use_lora:
-            raise NotImplementedError(
-                "full FT weight sync requires weight_sync_method='nccl'"
-            )
         adapter_path = self._resolved_sync_disk_path
         os.makedirs(adapter_path, exist_ok=True)
         if is_main_process():
             self._inner_model.save_pretrained(adapter_path)
         barrier()
         self.rollout_worker.update_lora(adapter_path)
-
-    def _sync_weights_nccl(self) -> None:
-        """NCCL broadcast from trainer to vLLM worker. Uses state from __init__.
-
-        Receiver runs on a thread so sender can broadcast concurrently — without
-        the thread, the RPC dispatch and the broadcast deadlock. See
-        docs/weight_sync_approaches.md §"Concurrency model".
-        """
-        state = self._nccl_sync_state
-        assert state is not None, (
-            "NCCL sync state not initialized — check Trainer.__init__ for "
-            "the weight_sync_method='nccl' setup block"
-        )
-
-        # LoRA: base + B@A goes into the merged buffers (fp32 math, one rounding);
-        # the base weights are never touched, so there is nothing to undo.
-        if state["merged"] is not None:
-            fill_merged_buffers(self.model, state["merged"])
-
-        def _trigger_receiver():
-            self.rollout_worker.update_weights(state["specs"])
-
-        receiver_thread = threading.Thread(target=_trigger_receiver, daemon=True)
-        receiver_thread.start()
-
-        sender_broadcast_loop(
-            self.model,
-            state["specs"],
-            comm=state["comm"],
-            src_rank=0,
-            fusion_map=state["fusion_map"],
-            fused_buffers=state["fused_buffers"],
-            merged=state["merged"],
-        )
-        receiver_thread.join()
-
-    def _sync_weights_ipc(self) -> None:
-        """Same-GPU CUDA IPC weight sync. Trainer fills stable buffers; vLLM's
-        worker copies from aliased views via collective_rpc.
-
-        Init in `__init__` builds + pushes IPC handles once (storages stable).
-        Per step: fill merged buffers → fill fused buffers → trainer-side
-        cuda.synchronize → vLLM copy_ via aliased views (worker-side
-        cuda.synchronize too).
-        """
-        from vivace.utils.ipc_sync import fill_fused_buffers
-
-        state = self._ipc_sync_state
-        assert state is not None, (
-            "IPC sync state not initialized — check Trainer.__init__ for "
-            "the weight_sync_method='ipc' setup block"
-        )
-
-        if state["merged"] is not None:
-            fill_merged_buffers(self.model, state["merged"])
-        # Fused specs are cat'd from the merged/live tensors; non-fused specs are
-        # aliased directly (merged buffer or live param), no copy on this side.
-        fill_fused_buffers(
-            self.model, state["specs"], state["fusion_map"], state["fused_buffers"],
-            merged=state["merged"],
-        )
-        # Make the buffer writes globally visible before vLLM reads them through its alias.
-        torch.cuda.synchronize()
-        self.rollout_worker.update_weights_via_ipc()
 
     def train(self) -> None:
         """Main training loop: optional SFT warmup, baseline eval, N steps of

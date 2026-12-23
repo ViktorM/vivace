@@ -51,7 +51,7 @@ WORDS = {
     "loss": "grpo|dr_grpo|dapo|gspo|cispo|rloo",
     "adv": "grpo|dr_grpo|rloo",
     "mode": "colocated|disaggregated",
-    "weight-sync-method": "ipc|nccl|disk",
+    "weight-sync-method": "shared|disk",
 }
 
 
@@ -90,9 +90,6 @@ def set_environment(cfg: TrainerConfig) -> None:
         # Fewer out-of-memory stops from fragmentation. Not when colocated: vLLM's sleep needs the
         # default allocator (PyTorch issue 147851). There, max_split_size_mb:512 is worth a try.
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    if cfg.weight_sync_method in ("nccl", "ipc"):
-        # These two send Python functions to vLLM's process, and vLLM refuses them otherwise.
-        os.environ.setdefault("VLLM_ALLOW_INSECURE_SERIALIZATION", "1")
 
 
 def main(argv: list[str] | None = None) -> None:

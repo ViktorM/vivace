@@ -1,13 +1,17 @@
 """One training run on the CPU: `python tests/toy_run.py <settings as JSON> <folder>`.
 
 test_training_run.py starts it, in a process of its own, because the stand-ins below replace whole
-modules. The model is tiny and random, the task is one-digit sums, and a stand-in takes the place of
-the vLLM worker. Like vLLM, the stand-in loads the model for itself, and every sync writes into this
-copy. It samples from the hash of the copy. So the test can compare all of its weights with the
-policy after every sync, and a sync that is missing, late or wrong changes everything after it.
+modules. The model is tiny and random, the task is one-digit sums, and `Engine` takes the place of
+vllm.LLM. Like vLLM, it loads the model for itself, and every sync writes into this copy. It samples
+from the hash of the copy. So the test can compare all of its weights with the policy after every
+sync, and a sync that is missing, late or wrong changes everything after it.
 
-The rest is the real code: rollout, choice of groups, loss, optimizer, both sides of the weight
-sync, evaluation, saving. What happened is written to <folder>/result<rank>.json.
+The rest is the real code: vivace's class around the engine, both sides of the weight sync, rollout,
+choice of groups, loss, optimizer, evaluation, saving. What happened is written to
+<folder>/result<rank>.json.
+
+If it stops with "AF_UNIX path too long": set TMPDIR to a shorter folder. On the CPU, torch shares
+memory over a socket in that folder, and the path of a socket has at most 107 characters.
 
 The stand-ins use three names that are set at the end of this file, before the training starts:
 `cfg`, `policy` (the model that is trained) and `start` (its copy from before the training).
@@ -15,10 +19,10 @@ The stand-ins use three names that are set at the end of this file, before the t
 
 import copy
 import hashlib
+import importlib
 import inspect
 import json
 import os
-import queue
 import sys
 import time
 import types
@@ -65,47 +69,19 @@ stand_in(
     config=types.SimpleNamespace(update=lambda *a, **k: None),
     log=lambda metrics, step=None: seen.wandb.append({"step": step, **metrics}),
 )
-stand_in("vllm", LLM=object, SamplingParams=types.SimpleNamespace, __version__="stand-in")
-stand_in("vllm.lora")
-stand_in("vllm.lora.request", LoRARequest=object)
-stand_in("vllm.distributed")
 stand_in(
-    "vllm.distributed.utils",
-    StatelessProcessGroup=types.SimpleNamespace(create=lambda **k: None),
+    "vllm",
+    LLM=lambda **settings: Engine(**settings),
+    SamplingParams=types.SimpleNamespace,
+    __version__="stand-in",
 )
-stand_in("vllm.distributed.device_communicators")
+# The real vLLM loads an adapter at the first request that names it. The stand-in does it as soon as
+# the trainer names it, so that the test can compare the weights after every sync.
+stand_in("vllm.lora")
+stand_in("vllm.lora.request", LoRARequest=lambda **request: engine.load_adapter(**request))
 
-wire = queue.Queue()  # NCCL: the trainer puts a tensor in, vLLM takes it out
-
-
-class Communicator:
-    def __init__(self, group, device):
-        pass
-
-    def broadcast(self, tensor, src):
-        wire.put(tensor.detach().clone())
-
-
-class Receiver:
-    def broadcast(self, buffer, src):
-        buffer.copy_(wire.get(timeout=30))
-
-
-stand_in("vllm.distributed.device_communicators.pynccl", PyNcclCommunicator=Communicator)
-
-torch.cuda.synchronize = lambda *a, **k: None
 torch.cuda.set_device = lambda *a, **k: None
 torch.cuda.current_device = lambda: 0
-
-storages = {}  # CUDA IPC: the handle is the address of the storage
-
-
-def share_cuda(storage):
-    storages[storage.data_ptr()] = storage
-    return 0, storage.data_ptr(), storage.nbytes(), 0, b"", 0, b"", False
-
-
-torch.UntypedStorage._share_cuda_ = share_cuda
 
 # Two GPUs: two processes that talk over gloo.
 init_process_group = dist.init_process_group
@@ -137,14 +113,11 @@ dist.init_process_group = init_gloo
 dist.destroy_process_group = close_the_group
 torch.nn.parallel.DistributedDataParallel = CpuDDP
 
-import vivace.rollout.vllm_worker  # noqa: E402  (these import what was replaced above)
-import vivace.utils.distributed  # noqa: E402
+import vivace.utils.distributed  # noqa: E402  (these import what was replaced above)
 from vivace.algos.policy_gradient import compute_token_logprobs  # noqa: E402
 from vivace.envs import register_env  # noqa: E402
 from vivace.envs.base import Env, Example  # noqa: E402
 from vivace.rewards import extract_answer  # noqa: E402
-from vivace.utils.ipc_sync import receiver_copy_loop  # noqa: E402
-from vivace.utils.weight_sync import BufferPool, receiver_broadcast_loop  # noqa: E402
 
 
 class CpuTorch:
@@ -252,7 +225,7 @@ for env in (Toy, ToyShort):
     answers.update(zip(prompts, [ex.answer for ex in problems]))
 
 
-# ---------------------------------------------------------- the stand-in for the vLLM worker
+# ---------------------------------------------------------- the stand-in for vllm.LLM
 
 FUSED = {  # vLLM keeps these layers as one tensor
     "qkv_proj": ("q_proj", "k_proj", "v_proj"),
@@ -261,12 +234,16 @@ FUSED = {  # vLLM keeps these layers as one tensor
 
 
 def checkpoint_as_vllm_loads_it(path):
-    weights = load_file(os.path.join(path, "model.safetensors"))
+    """vLLM's tensors. And for every name in the checkpoint, the place of its weight in them."""
+    place = load_file(os.path.join(path, "model.safetensors"))
+    weights = dict(place)
     for fused, parts in FUSED.items():
         for first in [name for name in weights if parts[0] in name]:
-            pieces = [weights.pop(first.replace(parts[0], part)) for part in parts]
-            weights[first.replace(parts[0], fused)] = torch.cat(pieces)
-    return weights
+            names = [first.replace(parts[0], part) for part in parts]
+            whole = torch.cat([weights.pop(name) for name in names])
+            weights[first.replace(parts[0], fused)] = whole
+            place.update(zip(names, whole.split([len(place[name]) for name in names])))
+    return weights, place
 
 
 def weight_in_policy(name, with_adapter):
@@ -302,13 +279,21 @@ def weight_vllm_should_hold(name):
 
 
 class Engine:
-    def __init__(self, model_name, colocated, gpu_ids, enable_lora, dtype, **_):
+    def __init__(self, model, enable_sleep_mode, enable_lora, dtype, worker_extension_cls, **_):
+        global engine
+        engine = self
         seen.engine = dict(
-            gpu_ids=gpu_ids, colocated=colocated, enable_lora=enable_lora, dtype=dtype
+            gpu=os.environ["CUDA_VISIBLE_DEVICES"],  # all that vLLM's process would see
+            can_sleep=enable_sleep_mode,
+            enable_lora=enable_lora,
+            dtype=dtype,
         )
-        self.colocated, self.asleep, self._current_lora = colocated, False, None
-        self.weights = checkpoint_as_vllm_loads_it(model_name)
-        self.llm = types.SimpleNamespace(generate=self._evaluate, reset_prefix_cache=lambda: None)
+        self.asleep, self.adapter = False, None
+        self.weights, self.place = checkpoint_as_vllm_loads_it(model)
+        # vLLM imports this class by its name and gives it the model.
+        module, name = worker_extension_cls.rsplit(".", 1)
+        self.receiver = getattr(importlib.import_module(module), name)()
+        self.receiver.model_runner = types.SimpleNamespace(get_model=lambda: self)
 
     # --- sampling
 
@@ -330,19 +315,22 @@ class Engine:
             requests.append(types.SimpleNamespace(outputs=outputs, prompt_token_ids=list(ids)))
         return requests
 
-    def generate(self, prompt_token_ids, n, max_tokens, temperature, top_p, **_):
-        seen.events.append("generate")
-        seen.asked.append([len(prompt_token_ids), n, temperature, top_p, max_tokens])
-        seen.train_prompts.append([tokenizer.decode(ids) for ids in prompt_token_ids])
-        start = time.perf_counter()
-        requests = self._sample(prompt_token_ids, n, max_tokens, greedy=False)
-        seen.vllm_seconds.append(time.perf_counter() - start)
-        return requests, None
-
-    def _evaluate(self, prompts, sampling, lora_request=None, **_):
-        assert lora_request == self._current_lora, "evaluation without the adapter"
-        seen.events.append("eval")
+    def generate(self, prompts, sampling, lora_request=None, use_tqdm=True):
+        assert lora_request == self.adapter, "a request without the adapter"
         ids = [tokenizer(p).input_ids if isinstance(p, str) else p for p in prompts]
+        if sampling.temperature == 0:
+            return self._evaluate(ids, sampling)
+        seen.events.append("generate")
+        asked = [len(ids), sampling.n, sampling.temperature, sampling.top_p, sampling.max_tokens]
+        seen.asked.append(asked)
+        seen.train_prompts.append([tokenizer.decode(p) for p in ids])
+        start = time.perf_counter()
+        requests = self._sample(ids, sampling.n, sampling.max_tokens, greedy=False)
+        seen.vllm_seconds.append(time.perf_counter() - start)
+        return requests
+
+    def _evaluate(self, ids, sampling):
+        seen.events.append("eval")
         requests = self._sample(ids, sampling.n, sampling.max_tokens, greedy=True)
         asked = [tokenizer.decode(r.prompt_token_ids) for r in requests]
         given = [extract_answer(r.outputs[0].text) for r in requests]
@@ -362,44 +350,38 @@ class Engine:
 
     # --- sleeping
 
-    def sleep(self):  # a second time does nothing, as in the real worker
-        if not self.asleep:
-            seen.events.append("sleep")
+    def sleep(self, level):
+        seen.events.append("sleep")
         self.asleep = True
 
     def wake_up(self):
-        if self.asleep:
-            seen.events.append("wake")
+        seen.events.append("wake")
         self.asleep = False
 
-    # --- new weights: through shared memory, through NCCL, or as an adapter on disk
+    # --- new weights: through the shared buffers, or as an adapter on disk
 
-    def init_ipc_sync(self, handles, specs):
-        self.shared, self.specs = {}, specs
-        for h in handles:
-            storage = storages[h["ipc_info"][1]]
-            view = torch.empty(0, dtype=h["dtype"])
-            self.shared[h["name"]] = view.set_(storage, h["tensor_offset"], h["shape"], h["stride"])
+    def collective_rpc(self, method, args=()):
+        """The real vLLM calls the method in its own process. Here this is the run's own."""
+        getattr(self.receiver, method)(*args)
 
-    def update_weights_via_ipc(self):
-        receiver_copy_loop(self.shared, self.weights, self.specs)
+    def load_weights(self, weights):
+        """vLLM's own loader. It takes the names of the checkpoint."""
+        for name, value in weights:
+            assert value.shape == self.place[name].shape, name
+            self.place[name].copy_(value)
         self._after_sync()
 
-    def init_weight_sync(self, **_):
-        pass
+    def reset_prefix_cache(self):
+        return True
 
-    def update_weights(self, specs):
-        buffers = BufferPool(torch.device("cpu"))
-        receiver_broadcast_loop(self.weights, specs, Receiver(), 0, buffers)
-        self._after_sync()
-
-    def update_lora(self, path):
-        seen.adapter_folder = path
-        adapter = load_file(os.path.join(path, "adapter_model.safetensors"))
+    def load_adapter(self, lora_name, lora_int_id, lora_path):
+        seen.adapter_folder = lora_path
+        adapter = load_file(os.path.join(lora_path, "adapter_model.safetensors"))
         assert len(adapter) == sum(p.requires_grad for p in policy.parameters())
         self.weights.update({"adapter:" + name: tensor for name, tensor in adapter.items()})
-        self._current_lora = f"the adapter of sync {len(seen.sync_hash)}"
+        self.adapter = f"the adapter of sync {len(seen.sync_hash)}"
         self._after_sync()
+        return self.adapter
 
     def _after_sync(self):
         assert not self.asleep, "sync into a sleeping engine"
@@ -416,9 +398,7 @@ class Engine:
         return hashlib.sha1(data).hexdigest()
 
 
-vivace.rollout.vllm_worker.VLLMRolloutWorker = Engine
-
-import vivace.train.trainer  # noqa: E402  (imports the worker by name)
+import vivace.train.trainer  # noqa: E402
 from vivace.algos.types import RLConfig  # noqa: E402
 from vivace.config import TrainerConfig  # noqa: E402
 

@@ -84,10 +84,11 @@ class TrainerConfig:
     # The longest prompt + response. None: the model's own limit, which is often too large.
     vllm_max_model_len: int | None = None
     vllm_max_num_seqs: int | None = None            # responses that vLLM writes at the same time
-    # How the trained weights get into vLLM. If a recipe does not say it, load_config takes the way
-    # that fits the mode. ipc: on one GPU (colocated). nccl: from GPU to GPU (disaggregated).
-    # disk: as an adapter in a folder, and vLLM applies it (either mode, LoRA only, slower).
-    weight_sync_method: str = "nccl"
+    # How the trained weights get into vLLM.
+    # shared: through buffers in GPU memory that both processes see (vivace/utils/weight_sync.py).
+    # disk: as an adapter in a folder, and vLLM applies it (LoRA only, slower).
+    # Older recipes say ipc or nccl. These were two ways, and both now mean shared.
+    weight_sync_method: str = "shared"
     # The folder of `disk`. None: a new one in /dev/shm, which is in memory. The trainer deletes it
     # when it ends.
     weight_sync_disk_path: str | None = None
@@ -268,11 +269,11 @@ def load_config(path: str, changes: list[str] | tuple = ()) -> TrainerConfig:
         apply_change(recipe, change)
 
     processes = int(os.environ.get("WORLD_SIZE", "1"))
-    colocated = recipe.get("mode", "colocated") == "colocated"
-    first = 0 if colocated else processes
+    first = 0 if recipe.get("mode", "colocated") == "colocated" else processes
     recipe.setdefault("trainer_gpus", list(range(processes)))
     recipe.setdefault("rollout_gpus", list(range(first, first + processes)))
-    recipe.setdefault("weight_sync_method", "ipc" if colocated else "nccl")
+    if recipe.get("weight_sync_method") in ("ipc", "nccl"):     # the names in older recipes
+        recipe["weight_sync_method"] = "shared"
 
     rl = RLConfig(**{k: typed(f"rl.{k}", v) for k, v in recipe.pop("rl").items()})
     cfg = TrainerConfig(rl=rl, **{k: typed(k, v) for k, v in recipe.items()})
@@ -329,10 +330,8 @@ def validate(cfg: TrainerConfig, processes: int) -> None:
     need(cfg.mode in ("colocated", "disaggregated"),
          f"mode must be colocated or disaggregated, got {cfg.mode!r}")
     if cfg.use_vllm:                                # else there is nothing to copy the weights to
-        ways = {"colocated": ("ipc", "disk"), "disaggregated": ("nccl", "disk")}[cfg.mode]
-        got = f"got {cfg.weight_sync_method!r}"
-        need(cfg.weight_sync_method in ways,
-             f"weight_sync_method is one of {ways} in mode {cfg.mode}, {got}")
+        need(cfg.weight_sync_method in ("shared", "disk"),
+             f"weight_sync_method must be shared or disk, got {cfg.weight_sync_method!r}")
         need(cfg.weight_sync_method != "disk" or cfg.use_lora,
              "weight_sync_method: disk saves the adapter, and without LoRA there is none")
     if cfg.use_vllm and cfg.vllm_max_model_len:

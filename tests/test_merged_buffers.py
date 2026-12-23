@@ -15,11 +15,9 @@ from peft import LoraConfig, get_peft_model
 from vivace.utils.weight_sync import (
     WeightReceiver,
     allocate_merged_buffers,
-    build_param_specs,
     fill_merged_buffers,
     handles,
     lora_layers,
-    sync_named_tensors,
 )
 
 
@@ -91,19 +89,6 @@ def test_merged_buffer_matches_fp32_reference_and_peft_merge_within_one_ulp():
     pm.unmerge_adapter()
     # ... and the in-place round trip is exactly the drift the buffers avoid
     assert any(not torch.equal(p, snapshot[n]) for n, p in pm.named_parameters() if n.endswith("base_layer.weight"))
-
-
-def test_sync_names_resolve_targets_to_buffers_and_the_rest_to_params():
-    pm = _lora_model(); _randomize_adapter(pm)
-    merged = allocate_merged_buffers(pm); fill_merged_buffers(pm, merged)
-    targets = ("q_proj", "k_proj", "v_proj", "o_proj")
-    specs, fusion_map = build_param_specs(pm, filter_fn=lambda n, _p: any(n.endswith(f".{t}.weight") for t in targets), fuse=True)
-    named = sync_named_tensors(pm, merged)
-    assert fusion_map == {"attn.qkv_proj.weight": ["attn.q_proj.weight", "attn.k_proj.weight", "attn.v_proj.weight"]}
-    assert {s.name for s in specs} == {"attn.qkv_proj.weight", "attn.o_proj.weight"}
-    for comp in fusion_map["attn.qkv_proj.weight"] + ["attn.o_proj.weight"]:
-        assert named[comp].data_ptr() == merged[comp].data_ptr(), comp     # targets ship from the buffers ...
-    assert named["attn.up_proj.weight"].data_ptr() == pm.base_model.model.attn.up_proj.weight.data_ptr()  # ... the rest from the live param
 
 
 def test_base_is_untouched_for_every_float_dtype():

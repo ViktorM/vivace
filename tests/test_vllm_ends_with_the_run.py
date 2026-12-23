@@ -39,8 +39,6 @@ for name, content in {
     "vllm": dict(LLM=LLM, SamplingParams=dict),
     "vllm.lora": {},
     "vllm.lora.request": dict(LoRARequest=object),
-    "vllm.distributed": {},
-    "vllm.distributed.utils": dict(StatelessProcessGroup=object),
 }.items():
     sys.modules[name] = types.ModuleType(name)
     sys.modules[name].__dict__.update(content)

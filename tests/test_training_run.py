@@ -2,8 +2,8 @@
 scored and saved, and two GPUs.
 
 toy_run.py does the runs and says what it replaces: the model is tiny and random, and a stand-in
-takes the place of the vLLM worker. Each scenario takes about 5 s, in a process of its own (two
-processes for two GPUs). What one step computes is guarded by test_stored_values.py.
+takes the place of vllm.LLM. Each scenario takes about 5 s, in a process of its own (two processes
+for two GPUs). What one step computes is guarded by test_stored_values.py.
 """
 
 import json
@@ -24,7 +24,7 @@ SETTINGS = dict(
     mode="colocated",
     trainer_gpus=[0],
     rollout_gpus=[0],
-    weight_sync_method="ipc",
+    weight_sync_method="shared",
     dtype="float32",
     attn_implementation="sdpa",
     use_lora=True,
@@ -57,8 +57,8 @@ SETTINGS = dict(
     ),
 )
 SCENARIOS = {
-    "ipc": dict(),
-    "nccl": dict(weight_sync_method="nccl", mode="disaggregated", rollout_gpus=[1]),
+    "colocated": dict(),
+    "disaggregated": dict(mode="disaggregated", rollout_gpus=[1]),
     "disk": dict(weight_sync_method="disk", log_interval=2),
     "all_weights": dict(use_lora=False),
     "two_gpus": dict(trainer_gpus=[0, 1], rollout_gpus=[0, 1]),
@@ -102,8 +102,8 @@ def test_the_engine_holds_the_trainers_weights_after_every_sync(run):
 def test_every_gpu_starts_its_own_engine(run):
     for rank, r in enumerate(run.ranks):
         assert r.engine == dict(
-            gpu_ids=[run.settings["rollout_gpus"][rank]],
-            colocated=run.settings["mode"] == "colocated",
+            gpu=str(run.settings["rollout_gpus"][rank]),
+            can_sleep=run.settings["mode"] == "colocated",
             enable_lora=run.settings["weight_sync_method"] == "disk",
             dtype=run.settings["dtype"],  # the copied weights must have the trainer's type
         )
@@ -124,6 +124,13 @@ def test_the_saved_adapter_has_a_folder_of_its_own_and_is_deleted_at_the_end(run
     for r in run.ranks:  # the run_dir of all these runs ends in "run"
         assert r.adapter_folder.startswith("/dev/shm/vivace_sync_run_")
         assert not os.path.exists(r.adapter_folder)
+
+
+def test_a_lora_target_that_no_layer_has_is_refused(tmp_path):
+    """peft says nothing as long as another name is right. That layer would not be trained."""
+    settings = {**SETTINGS, "lora_target_modules": ["q_proj", "o_prj"]}
+    with pytest.raises(AssertionError, match="lora_target_modules: no layer of .* is called o_prj"):
+        run_on_cpu([TOY_RUN, json.dumps(settings), str(tmp_path)], tmp_path)
 
 
 def test_vllm_is_asked_for_the_settings_of_the_recipe(run):
