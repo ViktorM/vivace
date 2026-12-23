@@ -4,6 +4,9 @@ import os
 import signal
 import subprocess
 import sys
+import time
+
+import pytest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FROM_THE_SHELL = ("RANK", "LOCAL_RANK", "WORLD_SIZE", "WANDB_MODE")  # not wanted in the children
@@ -59,3 +62,47 @@ def run_on_cpu(command, folder, n_processes=1, seconds=180, **more_env):
             errors += f"\n---- process {rank}, exit code {processes[rank].returncode}:\n"
             errors += f.read()[-3000:]
     assert all(process.returncode == 0 for process in processes), errors
+
+
+def ctrl_c(run):
+    """In a terminal it reaches the run and all its processes."""
+    os.killpg(run.pid, signal.SIGINT)
+
+
+def killed(run):
+    """`kill -9`, or Linux when the memory runs out: only the run itself."""
+    run.kill()
+
+
+def terminated(run):
+    """A plain `kill`. Python ends at once, as after `kill -9`."""
+    run.terminate()
+
+
+def errors_until_all_have_ended(program, stop=None):
+    """Starts a run with processes of its own and stops it. Fails when one of them is still there.
+
+    The program prints "ready" when it can be stopped. Without `stop` it stops itself.
+    """
+    run = subprocess.Popen(
+        [sys.executable, "-c", program],
+        cwd=REPO,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,  # a group of its own, as in a terminal
+    )
+    try:
+        assert run.stdout.readline() == "ready\n", run.communicate(timeout=15)[1]
+        if stop:
+            time.sleep(0.5)
+            stop(run)
+        # All of them hold the same pipes, so this returns when the last one has ended.
+        return run.communicate(timeout=15)[1]
+    except subprocess.TimeoutExpired:
+        pytest.fail("a process of the run is still there after 15 s")
+    finally:
+        try:
+            os.killpg(run.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # the usual case: everything has ended by itself

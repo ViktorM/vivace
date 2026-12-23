@@ -15,15 +15,15 @@ Entry points: `gsm8k_reward_batch` (five components) and `math_reward_batch`
 from __future__ import annotations
 
 import atexit
-import ctypes
 import math
 import os
 import re
 import signal
-import sys
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Optional
+
+from vivace.utils.processes import end_with_the_run
 
 
 @dataclass
@@ -311,10 +311,7 @@ def _warm_worker():
 
 def _start_worker():
     """What each worker does first."""
-    if sys.platform == "linux":
-        # Linux ends the worker together with the run, even when the run is killed. (To be exact:
-        # with the thread that started the worker, and here that is always the main thread.)
-        ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # 1 is PR_SET_PDEATHSIG
+    end_with_the_run()
     # Ctrl-C reaches every process in the terminal. The run answers it and ends its workers, so
     # their error messages do not hide its own.
     signal.signal(signal.SIGINT, signal.SIG_IGN)

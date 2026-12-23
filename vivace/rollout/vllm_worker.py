@@ -11,6 +11,7 @@ import torch
 from vllm import LLM, SamplingParams
 from vllm.lora.request import LoRARequest
 from vllm.distributed.utils import StatelessProcessGroup
+from vivace.utils.processes import end_with_the_run
 from vivace.utils.weight_sync import receiver_broadcast_loop, BufferPool
 
 
@@ -123,6 +124,13 @@ def _receive_nccl_on_vllm_worker(worker_self, specs):
     return True
 
 
+class InVLLMsProcess:
+    """What vLLM's process gains through `LLM(worker_extension_cls=...)`, to be called by name."""
+
+    def end_with_the_run(self):
+        end_with_the_run()
+
+
 class VLLMRolloutWorker:
     """vLLM-backed rollout worker. Owns one `vllm.LLM` instance for its lifetime."""
 
@@ -201,6 +209,7 @@ class VLLMRolloutWorker:
             enable_sleep_mode=colocated,
             logprobs_mode="processed_logprobs",
             disable_log_stats=True,
+            worker_extension_cls=f"{__name__}.InVLLMsProcess",
         )
         if max_model_len is not None:
             llm_kwargs["max_model_len"] = max_model_len
@@ -210,6 +219,8 @@ class VLLMRolloutWorker:
         if max_num_seqs is not None:
             llm_kwargs["max_num_seqs"] = max_num_seqs
         self.llm = LLM(**llm_kwargs)
+        # Otherwise a run that is killed leaves vLLM behind, and its memory on the GPU stays taken.
+        self.llm.collective_rpc("end_with_the_run")
 
         if old_visible is not None:
             os.environ["CUDA_VISIBLE_DEVICES"] = old_visible

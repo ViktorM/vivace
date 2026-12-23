@@ -8,8 +8,6 @@ compared inside the trainer itself. And when the run is stopped, its workers end
 import multiprocessing
 import os
 import signal
-import subprocess
-import sys
 import threading
 import time
 
@@ -19,7 +17,7 @@ import math_verify  # noqa: F401
 import pytest
 
 import vivace.rewards as rewards
-from tests.cpu_process import REPO
+from tests.cpu_process import ctrl_c, errors_until_all_have_ended, killed
 
 TRAINER = os.getpid()  # a worker is a copy of this process and keeps this number
 
@@ -107,49 +105,13 @@ rewards.warm_verify_pool()
 """
 
 
-def ctrl_c(run):
-    """In a terminal it reaches the run and its workers."""
-    os.killpg(run.pid, signal.SIGINT)
-
-
-def killed(run):
-    """`kill -9`, or Linux when the memory runs out: only the run itself."""
-    run.kill()
-
-
-def errors_until_all_have_ended(doing, stop=None):
-    """Start a run with workers of its own and stop it. Fails when one of them is still there."""
-    run = subprocess.Popen(
-        [sys.executable, "-c", A_RUN + doing],
-        cwd=REPO,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,  # a group of its own, as in a terminal
-    )
-    try:
-        assert run.stdout.readline() == "ready\n"
-        if stop:
-            time.sleep(0.5)
-            stop(run)
-        # The workers hold the same pipes, so this returns when the last of them has ended.
-        return run.communicate(timeout=15)[1]
-    except subprocess.TimeoutExpired:
-        pytest.fail("a process of the run is still there after 15 s")
-    finally:
-        try:
-            os.killpg(run.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass  # the usual case: everything has ended by itself
-
-
 @pytest.mark.parametrize("doing", [TRAINS, CHECKS], ids=["trains", "checks"])
 @pytest.mark.parametrize("stop", [ctrl_c, killed])
 def test_the_workers_end_with_the_run(doing, stop):
-    errors = errors_until_all_have_ended(doing, stop)
+    errors = errors_until_all_have_ended(A_RUN + doing, stop)
     assert errors.count("Traceback") <= 1, f"the workers print errors too:\n{errors}"
 
 
 def test_ctrl_c_while_the_workers_start_ends_the_run():
     """At its end Python waits for every process that has started, and these wait for work."""
-    assert "KeyboardInterrupt" in errors_until_all_have_ended(STOPS_WHILE_THEY_START)
+    assert "KeyboardInterrupt" in errors_until_all_have_ended(A_RUN + STOPS_WHILE_THEY_START)
