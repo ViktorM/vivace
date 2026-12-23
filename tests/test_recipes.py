@@ -1,6 +1,7 @@
 """The recipes in experiments/, and the older ones that are still in vivace/configs/."""
 
 import glob
+import math
 import os
 import re
 
@@ -68,7 +69,7 @@ def test_the_comments_at_the_top_of_a_recipe_are_true(path):
     cfg = load_config(path)
     rl, pays = cfg.rl, make_env(cfg.env_name)._reward_cfg
     passes, kept = rl.grad_accum_steps, rl.batch_size
-    sampled = int(kept * rl.oversample_factor) if rl.adaptive_sampling else kept
+    sampled = math.ceil(kept * rl.oversample_factor) if rl.adaptive_sampling else kept
     for_format = pays.strict_format_bonus + pays.soft_format_bonus + pays.xmlcount_max
     true = {
         "samples": f"{passes * sampled} problems with {rl.group_size} responses each",

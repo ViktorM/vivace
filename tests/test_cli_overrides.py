@@ -125,17 +125,20 @@ def test_reading_settings_does_not_import_torch():
     ("rl.lr=null", "rl.lr"),
     ("rl.batch_size=two", "rl.batch_size"),
     ("num_stepz=3", "num_stepz"),
+    ("rl={lr: 1.0e-5}", "rl.lr="),                          # it would drop the rest of the block
 ])
 def test_impossible_settings_are_refused_and_named(change, named):
     with pytest.raises(ValueError, match=named):
         _cfg(change)
 
 
-def test_the_start_command_tells_a_mistake_without_a_traceback():
+def test_the_start_command_tells_a_mistake_without_a_traceback(write_recipe):
     with pytest.raises(SystemExit, match="^vivace-train: unknown setting 'num_stepz'$"):
         main(["--config", COLO, "--set", "num_stepz=3"])
     with pytest.raises(SystemExit, match="^vivace-train: .*no_such_file.yaml"):
         main(["--config", "no_such_file.yaml"])
+    with pytest.raises(SystemExit, match="(?s)^vivace-train: .*mine.yaml.*line 2"):
+        main(["--config", write_recipe("rl: {lr: 1.0e-5\nseed: 7\n")])     # a bracket is missing
 
 
 def test_vllm_must_have_room_for_the_longest_prompt_and_response():
@@ -193,6 +196,8 @@ def test_numeric_fields_get_their_declared_type():
     assert all(isinstance(v, float) for v in (c.rl.lr, c.rl.adam_eps, c.rl.kl_coef))
     assert c.rl.batch_size == 2 and isinstance(c.rl.batch_size, int) and c.num_steps == 20
     assert _cfg("seed=010").seed == 10, "YAML reads 010 as 8"
+    for infinity in ("inf", ".inf"):            # --print-config writes the second one
+        assert _cfg(f"rl.clip_cispo_high={infinity}").rl.clip_cispo_high == float("inf")
 
 
 def test_numeric_strings_in_yaml_are_coerced_and_optional_ints_stay_none(write_recipe):
@@ -332,3 +337,10 @@ def test_the_settings_can_be_printed_and_read_back(write_recipe, capsys):
     main(["--config", COLO, "--lr", "3e-5", "--run-dir", "runs/mine", "--print-config"])
     printed = capsys.readouterr().out
     assert load_config(write_recipe(printed)) == _cfg("rl.lr=3e-5", "run_dir=runs/mine")
+
+
+def test_with_torchrun_one_process_prints_the_settings(monkeypatch, capsys):
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("RANK", "1")
+    main(["--config", COLO, "--print-config"])
+    assert capsys.readouterr().out == ""

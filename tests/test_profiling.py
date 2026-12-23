@@ -67,11 +67,15 @@ def test_every_gpu_process_writes_its_own_trace(tmp_path, monkeypatch):
     ({"enabled": "false"}, "enabled"),          # every text counts as true
     ({"start_step": None}, "start_step"),
     ({"end_step": "soon"}, "end_step"),
-    ({"start_step": -1}, "start_step"),
-    ({"start_step": 3, "end_step": 3}, "end_step"),
+    ({"enabled": True, "start_step": -1}, "start_step"),
+    ({"enabled": True, "start_step": 3, "end_step": 3}, "end_step"),
 ])
 def test_a_wrong_setting_stops_the_run_before_anything_loads(settings, named):
     """The trace begins only in step 5, minutes after the start."""
     cfg = TrainerConfig(model_name="there is no such model", profiling=settings)
     with pytest.raises((TypeError, ValueError), match=named):
         Trainer(cfg)
+
+
+def test_the_steps_of_a_profiler_that_is_off_are_not_compared():
+    assert ProfilingConfig(start_step=10).end_step == 8, "nothing is recorded, so this is no mistake"

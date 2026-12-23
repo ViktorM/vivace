@@ -53,7 +53,7 @@ class TrainerConfig:
     # Or sdpa, which needs no extra package, or eager, the slowest.
     attn_implementation: str = "flash_attention_2"
     compile_model: bool = False                     # torch.compile
-    # Half the memory of the activations for about 30% more time a step.
+    # A pass needs a third to half of the memory, for about 30% more time a step.
     gradient_checkpointing: bool = False
 
     # ----- LoRA -----
@@ -216,7 +216,7 @@ def typed(name: str, value):
         raise wrong
     if kind in ("int", "float"):
         try:
-            number = float(value)
+            number = float("inf" if value == ".inf" else value)         # YAML writes it with a dot
         except (TypeError, ValueError):
             raise wrong from None
         if kind == "int" and not number.is_integer():
@@ -243,6 +243,8 @@ def apply_change(recipe: dict, change: str) -> None:
     name, eq, raw = change.partition("=")
     if not eq:
         raise ValueError(f"--set expects FIELD=VALUE, got: {change!r}")
+    if name == "rl":
+        raise ValueError("--set rl=... would drop the other settings of the block: write rl.lr=...")
     declared, value = FIELD_TYPES.get(name, ""), raw.strip()
     as_it_stands = declared.startswith(("str", "int", "float")) and value not in ("", "~", "null")
     if not as_it_stands or ("list" in declared and value.startswith("[")):

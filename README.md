@@ -150,8 +150,9 @@ vivace-train --config experiments/gsm8k_0.5b.yaml --num-steps 5
 ```
 
 Every run gets a folder of its own, `runs/<recipe>_<loss>_seed<seed>_<date>_<time>_<random number>`, or the
-one that `--run-dir` names. A folder that already holds a run is refused. `--print-config` prints every
-setting and stops. Set `WANDB_MODE=disabled` if you want to skip wandb.
+one that `--run-dir` names. A folder that already holds the results of a run is refused. Two runs at the
+same time need two folders. `--print-config` prints every setting and stops. Set `WANDB_MODE=disabled` if
+you want to skip wandb.
 [docs/running_experiments.md](docs/running_experiments.md) has the full launch pattern, the sync-method
 overrides and the comparison commands.
 
