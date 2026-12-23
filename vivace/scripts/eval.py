@@ -156,7 +156,7 @@ def main(argv: list[str] | None = None) -> None:
         gpu_memory_utilization=a.gpu_memory,
         tensor_parallel_size=a.tensor_parallel,
         max_model_len=context_needed(tokenizer, prompts, max(budgets)),
-        worker_extension_cls="vivace.rollout.vllm_worker.InVLLMsProcess",
+        worker_extension_cls="vivace.utils.weight_sync.WeightReceiver",
         **lora,
     )
     llm.collective_rpc("end_with_the_run")  # otherwise it stays on the GPU when this is killed

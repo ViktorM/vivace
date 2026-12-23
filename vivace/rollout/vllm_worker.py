@@ -11,8 +11,8 @@ import torch
 from vllm import LLM, SamplingParams
 from vllm.lora.request import LoRARequest
 from vllm.distributed.utils import StatelessProcessGroup
-from vivace.utils.processes import end_with_the_run
 from vivace.utils.weight_sync import receiver_broadcast_loop, BufferPool
+from vivace.utils.weight_sync import handles
 
 
 def _init_nccl_on_vllm_worker(worker_self, master_addr, master_port, rank_offset, world_size):
@@ -124,13 +124,6 @@ def _receive_nccl_on_vllm_worker(worker_self, specs):
     return True
 
 
-class InVLLMsProcess:
-    """What vLLM's process gains through `LLM(worker_extension_cls=...)`, to be called by name."""
-
-    def end_with_the_run(self):
-        end_with_the_run()
-
-
 class VLLMRolloutWorker:
     """vLLM-backed rollout worker. Owns one `vllm.LLM` instance for its lifetime."""
 
@@ -209,7 +202,7 @@ class VLLMRolloutWorker:
             enable_sleep_mode=colocated,
             logprobs_mode="processed_logprobs",
             disable_log_stats=True,
-            worker_extension_cls=f"{__name__}.InVLLMsProcess",
+            worker_extension_cls="vivace.utils.weight_sync.WeightReceiver",
         )
         if max_model_len is not None:
             llm_kwargs["max_model_len"] = max_model_len
@@ -304,6 +297,24 @@ class VLLMRolloutWorker:
         )
         texts = [[o.text for o in req.outputs] for req in outputs]
         return outputs, texts
+
+    def connect_trainer(self, buffers: dict[str, torch.Tensor]) -> None:
+        """Once: vLLM's process opens the trainer's buffers.
+
+        The trainer must keep them for the whole run.
+        """
+        self.llm.collective_rpc("open_trainer_buffers", args=(handles(buffers),))
+
+    def load_trainer_weights(self) -> None:
+        """After the buffers are filled: vLLM copies them into its parameters.
+
+        It must be awake: asleep there is no memory behind its weights.
+        """
+        self.llm.collective_rpc("load_trainer_buffers")
+        # vLLM finds cached keys and values by the token ids alone. What it has cached now belongs
+        # to the old weights.
+        if not self.llm.reset_prefix_cache():
+            raise RuntimeError("vLLM did not clear its prefix cache: requests are still running")
 
     def update_weights(self, specs) -> None:
         """Per-step trainer→worker NCCL weight sync. Blocks until receive completes.
