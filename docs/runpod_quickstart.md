@@ -356,7 +356,7 @@ sampled answer.
 | `--nproc_per_node`    | `1`                                 | `2`                                      |
 | GPU 0                 | trainer                             | trainer + vLLM (sleep/wake)              |
 | GPU 1                 | vLLM rollout                        | trainer + vLLM (sleep/wake)              |
-| Trajectories / step   | `bs × gs × accum = 8×8×1 = 64`      | `bs × gs × accum × ranks = 4×8×2×2 = 128`|
+| Trajectories / step   | `bs × gs × accum = 8×8×1 = 64`      | `bs × gs × accum × ranks = 2×8×4×2 = 128`|
 | Cross-device comms    | weight push from trainer to vLLM per step | DDP gradient all-reduce per step   |
 
 Launch the mode that you want with one of the two commands below. Replace

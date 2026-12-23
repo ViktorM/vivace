@@ -283,11 +283,24 @@ belongs to Phase 2.
 This phase measures how training scales from one GPU to eight.
 
 The recipe `experiments/math_1.5b_80gb.yaml` gives every rank the same
-work: batch size 4, group size 8 and 2 accumulation steps, which is 64
+work: batch size 2, group size 8 and 4 accumulation steps, which is 64
 trajectories per rank per step. The global batch is therefore 64 × the number
 of ranks: 64 / 128 / 256 / 512 trajectories per step. That is 1×–8× the 64 of
 the v1 benchmark. `math/cispo_2x80GB.yaml` is the disaggregated counterpart at 64
 trajectories per step.
+
+The batch size is 2, so 16 responses go through the model at once. With 32 at
+once, a GPU with 80 GB runs out of memory when they have 600 tokens each. This
+was measured on 22 December 2026 on one RTX PRO 6000. PyTorch got only the
+memory that a GPU with 80 GB would leave it:
+
+| responses at once | tokens in each | memory needed, with vLLM asleep | training part of a step |
+|---|---|---|---|
+| 32 | 500 | 65.9 GB | 3.3 s |
+| 32 | 600 | out of memory | |
+| 16 | 500 | 36.0 GB | 3.0 s |
+| 16 | 1,024 | 67.9 GB | 6.7 s |
+| 32, with gradient checkpointing | 1,024 | 36.6 GB | 9.4 s |
 
 It is one file for all four points, so every GPU does the same work at each of
 them. An answer may have 1,024 new tokens. For 768, pass
