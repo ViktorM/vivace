@@ -11,6 +11,7 @@ from __future__ import annotations
 import torch
 
 
+@torch.compiler.set_stance("force_eager")      # layers that are compiled run as if they were not
 @torch.no_grad()
 def sample_responses(
     model,
@@ -73,8 +74,9 @@ def sample_responses(
       longer come from the softmax(logits / T) the loss assumes.
     - The returned full_ids contains BOTH prompt and response. The trainer
       uses prompt_len to slice them apart for log-prob recomputation.
-    - Don't run this under torch.compile — generate() and torch.compile
-      don't get along.
+    - generate() and torch.compile don't get along: it would compile code of its
+      own for the cache that grows with every token. So the first line of this
+      function switches compiled layers off.
     """
     enc = tokenizer(prompts, return_tensors="pt", padding=True).to(device) # dict
     plen = enc["input_ids"].shape[1]

@@ -1,10 +1,14 @@
 """HF sampler samples from softmax(logits / T), whatever the checkpoint's
 generation_config.json says, and honours top_k (CPU, tiny random model)."""
 
+from types import SimpleNamespace
+
 import torch
 from transformers import AutoModelForCausalLM, BatchEncoding, Qwen2Config
 
+from vivace.eval.runner import _eval_generate_hf, _sample_generate_hf
 from vivace.rollout.hf_sampler import sample_responses
+from vivace.train.trainer import compile_layers
 
 V, PAD = 200, 0
 
@@ -61,6 +65,20 @@ def test_top_k_argument_is_applied():
     # top_k=1 leaves one candidate per step, so sampling must reproduce greedy for any seed.
     assert torch.equal(_sample(model, 1, top_k=1), greedy)
     assert torch.equal(_sample(model, 2, top_k=1), greedy)
+
+
+def test_generate_does_not_use_compiled_layers():
+    """The trainer can compile the layers for its own passes. generate() calls them once for every
+    new token, with a cache that grows, and would first have to compile code of its own."""
+    model, env = _model(), SimpleNamespace(format_prompt=str)
+    compile_layers(model, backend="eager")
+    compiled = torch._dynamo.utils.counters["stats"]
+    before = compiled["calls_captured"]
+    _sample(model, 1)
+    _eval_generate_hf(model, _Tok(), PROMPTS, env, batch_size=3, max_new_tokens=4, device="cpu")
+    _sample_generate_hf(model, _Tok(), PROMPTS, env, k=2, max_new_tokens=4, temperature=1.0,
+                        top_p=1.0, device="cpu")
+    assert compiled["calls_captured"] == before, "generate() compiled code of its own"
 
 
 def test_gsm8k_example_id_is_stable_across_processes():
