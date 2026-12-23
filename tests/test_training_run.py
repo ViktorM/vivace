@@ -133,6 +133,15 @@ def test_a_lora_target_that_no_layer_has_is_refused(tmp_path):
         run_on_cpu([TOY_RUN, json.dumps(settings), str(tmp_path)], tmp_path)
 
 
+def test_a_lora_target_can_be_the_full_name_of_one_layer(tmp_path):
+    """peft takes both. The layer is trained, and vLLM gets it."""
+    full = "model.layers.1.self_attn.q_proj"
+    settings = {**SETTINGS, "num_steps": 1, "lora_target_modules": [full, "v_proj"]}
+    run_on_cpu([TOY_RUN, json.dumps(settings), str(tmp_path)], tmp_path)
+    result = json.loads((tmp_path / "result0.json").read_text())
+    assert max(result["sync_error"]) < 1e-6 and len(set(result["sync_hash"])) == 2
+
+
 def test_vllm_is_asked_for_the_settings_of_the_recipe(run):
     for r in run.ranks:  # 4 problems (2 are kept), 4 responses to each
         assert r.asked == [[4, 4, TEMPERATURE, TOP_P, BUDGET]] * STEPS

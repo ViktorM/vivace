@@ -282,7 +282,7 @@ class Trainer:
             self.model = get_peft_model(self.model, self.lora_config)
             found = [name for name, _ in lora_layers(self.model)]
             missing = [target for target in cfg.lora_target_modules
-                       if not any(name.endswith(f".{target}.weight") for name in found)]
+                       if not any(f".{name}".endswith(f".{target}.weight") for name in found)]
             if missing:                     # peft says nothing as long as one of the names is right
                 raise ValueError(f"lora_target_modules: no layer of {cfg.model_name} "
                                  f"is called {' or '.join(missing)}")
