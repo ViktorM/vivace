@@ -36,9 +36,10 @@ def adapter(tmp_path, monkeypatch):
     """adapter(name, rank) makes the folder of an adapter."""
     monkeypatch.chdir(tmp_path)
 
-    def make(name, rank=16):
+    def make(name, rank=16, trained_on="m"):
         os.makedirs(name)
-        (tmp_path / name / "adapter_config.json").write_text(json.dumps({"r": rank}))
+        settings = {"r": rank, "base_model_name_or_path": trained_on}
+        (tmp_path / name / "adapter_config.json").write_text(json.dumps(settings))
         return name
 
     return make
@@ -182,6 +183,22 @@ def test_vllm_gets_room_for_the_largest_adapter(adapter, ranks, room):
     """It takes only certain sizes. With too little room it stops after the base model's answers."""
     folders = [adapter(f"rank_{rank}", rank) for rank in ranks]
     assert vivace_eval.max_lora_rank(folders) == room
+
+
+def test_an_adapter_of_another_model_is_named(adapter, engine_calls, capsys):
+    """vLLM takes it as long as the sizes fit, for example with the instruct model of that size."""
+    adapter("other", trained_on="m-Instruct")
+    vivace_eval.main(["--model", "m", "--adapter", "a=folder", "--adapter", "b=other"])
+    assert capsys.readouterr().err == "vivace-eval: adapter b was trained on m-Instruct, not on m\n"
+
+
+def test_an_adapter_of_the_same_folder_is_not_named(tmp_path, adapter, engine_calls, capsys):
+    """Training notes the folder of a local model as it was typed. Here it is typed differently."""
+    (tmp_path / "models" / "mine").mkdir(parents=True)
+    adapter("same", trained_on=str(tmp_path / "models" / "mine"))
+    adapter("older", trained_on=None)
+    vivace_eval.main(["--model", "models/mine/", "--adapter", "a=same", "--adapter", "b=older"])
+    assert capsys.readouterr().err == ""
 
 
 def test_a_missing_adapter_stops_before_the_engine_starts(engine_calls):

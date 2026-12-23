@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from functools import partial
 
 from vivace.envs import ENV_REGISTRY, make_env
@@ -69,16 +70,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return a
 
 
+def adapter_settings(folder: str) -> dict:
+    with open(os.path.join(folder, "adapter_config.json")) as f:
+        return json.load(f)
+
+
 def max_lora_rank(folders: list[str]) -> int:
     """Room for the largest of these adapters, in a size that vLLM takes.
 
     It reads every adapter's settings. So a wrong folder stops the command here, and not when the
     base model has answered everything.
     """
-    ranks = []
-    for folder in folders:
-        with open(os.path.join(folder, "adapter_config.json")) as f:
-            ranks.append(json.load(f)["r"])
+    ranks = [adapter_settings(folder)["r"] for folder in folders]
     sizes = (8, 16, 32, 64, 128, 256, 320, 512)
     return next((size for size in sizes if size >= max(ranks)), max(ranks))
 
@@ -127,6 +130,12 @@ def main(argv: list[str] | None = None) -> None:
     if adapters:
         rank = max_lora_rank([folder for _, folder in adapters])
         lora = dict(enable_lora=True, max_lora_rank=rank, max_cpu_loras=len(adapters))
+    for name, folder in adapters:
+        trained_on = adapter_settings(folder).get("base_model_name_or_path")
+        # vLLM says nothing as long as the sizes fit
+        if trained_on and os.path.realpath(trained_on) != os.path.realpath(a.model):
+            print(f"vivace-eval: adapter {name} was trained on {trained_on}, not on {a.model}",
+                  file=sys.stderr)
     warm_verify_pool()  # forks processes, so it comes before vLLM starts threads
     if a.out:           # a path that cannot be written stops here, not after the sampling
         os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
