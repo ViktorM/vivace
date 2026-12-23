@@ -137,6 +137,7 @@ def evaluate_model(
     )
 
 
+@torch.compiler.set_stance("force_eager")      # layers that are compiled run as if they were not
 def _eval_generate_hf(
     model, tokenizer, examples, env,
     batch_size: int, max_new_tokens: int, device: str,
@@ -239,6 +240,7 @@ def sample_evaluate(
     }
 
 
+@torch.compiler.set_stance("force_eager")      # layers that are compiled run as if they were not
 @torch.no_grad()
 def _sample_generate_hf(
     model, tokenizer, examples, env,

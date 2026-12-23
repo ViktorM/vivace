@@ -31,6 +31,7 @@ from vivace.algos.policy_gradient import (
     takes_one_row,
 )
 from vivace.algos.types import RLConfig
+from vivace.train.trainer import compile_layers
 
 PAD, VOCABULARY, TEMPERATURE = 0, 97, 0.7
 # Rounding in float32 moves a log-prob of these models by less than 0.00001 nats. If a response
@@ -80,11 +81,11 @@ def flash_attention_on_the_cpu(monkeypatch):
     monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", attention_on_the_cpu)
 
 
-def tiny_model(kind="qwen3", attention="flash_attention_2", dtype=torch.float32):
-    """A Qwen model with two small layers and random weights. The same call gives the same model."""
+def tiny_model(kind="qwen3", attention="flash_attention_2", dtype=torch.float32, layers=2):
+    """A small Qwen model with random weights. The same call gives the same model."""
     torch.manual_seed(0)
     config = AutoConfig.for_model(
-        kind, vocab_size=VOCABULARY, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+        kind, vocab_size=VOCABULARY, hidden_size=32, intermediate_size=64, num_hidden_layers=layers,
         num_attention_heads=4, num_key_value_heads=2, head_dim=8, initializer_range=0.2,
         use_cache=False)        # the trainer switches the key-value cache off too
     model = AutoModelForCausalLM.from_config(config, dtype=dtype)
@@ -335,11 +336,20 @@ def test_gradient_checkpointing_changes_no_gradient(kind):
 
 # --- the wrappers of the trainer -----------------------------------------------------------------
 LORA = LoraConfig(task_type="CAUSAL_LM", r=4, target_modules=["q_proj", "v_proj"])
+
+
+def lora_ddp_compile(model):
+    """In the order of the trainer. The layers are compiled in place, inside the wrappers."""
+    inner = get_peft_model(model, LORA)
+    wrapped = DistributedDataParallel(inner)
+    compile_layers(inner, backend="eager")
+    return wrapped
+
+
 WRAPPERS = {
     "LoRA": lambda model: get_peft_model(model, LORA),
     "DDP": DistributedDataParallel,
-    "torch.compile around both": lambda model: torch.compile(
-        DistributedDataParallel(get_peft_model(model, LORA)), dynamic=True, backend="eager"),
+    "LoRA, DDP, torch.compile": lora_ddp_compile,
 }
 
 
@@ -363,7 +373,7 @@ def test_a_wrapped_model_gets_the_same_gradient(name, process_group):
     assert moved < LIMIT, f"the gradient moved by {moved:.2%} of its length"
 
 
-@pytest.mark.parametrize("name", ["DDP", "torch.compile around both"])
+@pytest.mark.parametrize("name", ["DDP", "LoRA, DDP, torch.compile"])
 def test_the_pass_goes_through_the_wrapper(name, process_group):
     """DDP averages the gradients of all GPUs. If the pass went straight to the model inside, every
     GPU would follow its own gradient, without an error. The numbers of a single process cannot
@@ -451,6 +461,77 @@ def test_a_training_step_follows_the_setting():
     """`train_without_padding: false` is there for a comparison, so the padding must come back."""
     _, _, seen = training_step(False)
     assert seen == [[4, 16], [3, 9]] * 2, f"the model computed tables of {seen}"     # two epochs
+
+
+# --- torch.compile -------------------------------------------------------------------------------
+@pytest.fixture
+def the_compiler_stops_at_attention(monkeypatch):
+    """flash-attention is not written in PyTorch. When a pass needs a gradient, torch.compile stops
+    in front of it and starts again behind it. Without a gradient it goes through."""
+    def attention(*args, **options):
+        if torch.is_grad_enabled():
+            torch._dynamo.graph_break()
+        return attention_on_the_cpu(*args, **options)
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", attention)
+    torch._dynamo.reset()
+    yield
+    torch._dynamo.reset()
+
+
+def compiled_policy(layers=2):
+    model = get_peft_model(tiny_model(layers=layers), LORA)
+    compile_layers(model, backend="eager")      # it finds the graphs and builds no fast code
+    return model
+
+
+def step_of_passes(model, name="mixed lengths"):
+    """A pass of the reference model and a pass that trains. Returns how many operations had to be
+    compiled for them."""
+    compiled = torch._dynamo.utils.counters["stats"]
+    before, batch = compiled["calls_captured"], one_pass(name)
+    with torch.no_grad(), model.disable_adapter():
+        logprobs(model.eval(), batch)
+    logp, mask, _ = logprobs(model.train(), batch)
+    gradient(model, (logp * mask).sum())
+    return compiled["calls_captured"] - before
+
+
+def test_only_the_first_step_compiles(the_compiler_stops_at_attention):
+    """Compiled as a whole, Qwen3-1.7B had to be compiled a second time for the reference pass of
+    the second step. That took 17 to 36 s."""
+    model = compiled_policy()
+    assert step_of_passes(model) > 0, "nothing was compiled"
+    again = step_of_passes(model, "one short and one long")
+    assert again == 0, f"the second step compiled {again} more operations"
+
+
+def test_a_deeper_model_takes_no_longer_to_compile(the_compiler_stops_at_attention):
+    """All layers are built alike, so the code for one of them serves all."""
+    operations = {}
+    for layers in (3, 6):
+        torch._dynamo.reset()
+        operations[layers] = step_of_passes(compiled_policy(layers))
+    assert operations[3] == operations[6], f"compiled operations by number of layers: {operations}"
+
+
+def test_a_model_without_known_layers_cannot_be_compiled():
+    """The run would go on uncompiled, and slower, without a word."""
+    layer = torch.nn.Linear(2, 2)
+    layer._no_split_modules = set()
+    with pytest.raises(ValueError, match="Linear names no layers"):
+        compile_layers(layer)
+
+
+@pytest.mark.parametrize("train_without_padding", [True, False])
+def test_a_compiled_model_gets_the_same_gradient(
+        the_compiler_stops_at_attention, train_without_padding):
+    batch = one_pass()
+    new, old = (
+        gradient(model, (logp * mask).sum())
+        for model in (compiled_policy(), get_peft_model(tiny_model(), LORA))
+        for logp, mask, _ in [logprobs(model, batch, train_without_padding=train_without_padding)])
+    moved = relative(new, old)
+    assert moved < LIMIT, f"the gradient moved by {moved:.2%} of its length"
 
 
 # --- when the padding stays ----------------------------------------------------------------------
