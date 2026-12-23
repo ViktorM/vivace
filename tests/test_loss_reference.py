@@ -10,7 +10,6 @@ processes.
 import copy
 import math
 import os
-import socket
 
 import pytest
 import torch
@@ -259,10 +258,10 @@ def test_a_huge_ratio_gives_a_finite_loss(loss_type):
     assert loss.isfinite()
 
 
-def one_of_two_processes(rank, port, errors):
+def one_of_two_processes(rank, store, errors):
     torch.set_num_threads(1)
-    os.environ.update(MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port), GLOO_SOCKET_IFNAME="lo")
-    dist.init_process_group("gloo", rank=rank, world_size=2)
+    os.environ["GLOO_SOCKET_IFNAME"] = "lo"
+    dist.init_process_group("gloo", init_method=f"file://{store}", rank=rank, world_size=2)
     mine = slice(8 * rank, 8 * rank + 8)
     result = {
         case_name(case): relative_error(case, 0.04, [4, 4], wrap=DistributedDataParallel, mine=mine)
@@ -273,14 +272,13 @@ def one_of_two_processes(rank, port, errors):
     dist.destroy_process_group()
 
 
-def test_two_processes_equal_the_reference_on_all_rows():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+def test_two_processes_equal_the_reference_on_all_rows(tmp_path):
+    # They meet in a file. A free port could be taken by another program before they use it.
+    store = tmp_path / "store"
     context = mp.get_context("spawn")
     errors = context.Queue()
     processes = [
-        context.Process(target=one_of_two_processes, args=(rank, port, errors), daemon=True)
+        context.Process(target=one_of_two_processes, args=(rank, store, errors), daemon=True)
         for rank in range(2)
     ]
     for p in processes:

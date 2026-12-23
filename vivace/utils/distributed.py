@@ -18,6 +18,8 @@ import os
 import torch
 import torch.distributed as dist
 
+from vivace.utils.processes import end_with_the_run
+
 
 def init_distributed() -> tuple[int, int, int]:
     """Initialize the default torch.distributed process group.
@@ -28,6 +30,8 @@ def init_distributed() -> tuple[int, int, int]:
     if "RANK" not in os.environ:
         return 0, 0, 1
 
+    if dist.is_torchelastic_launched():  # torchrun started this trainer
+        end_with_the_run()
     rank = int(os.environ["RANK"])
     local_rank = int(os.environ["LOCAL_RANK"])
     world_size = int(os.environ["WORLD_SIZE"])
