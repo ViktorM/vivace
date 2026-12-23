@@ -4,13 +4,15 @@
 # Usage:
 #   docker/push.sh v0.1.0                  # push :v0.1.0 and :<git-sha>
 #   docker/push.sh v0.1.0 --latest         # also push :latest
-#   docker/push.sh v0.1.0 --yes            # skip the uncommitted-changes prompt
+#   docker/push.sh v0.1.0 --yes            # skip the question about a commit that is not public
 #                                          #   (for unattended build && push chains)
 #   docker/push.sh v0.1.0 --latest --yes
 #   GH_USER=foo docker/push.sh v0.1.0      # different GitHub user
 #
-# Requires: vivace:test built locally, `docker login ghcr.io` already done.
+# Requires: vivace:test built with docker/build.sh, `docker login ghcr.io` already done.
+# An image that was built in another way is refused: it may hold private files.
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
 VERSION="${1:?Usage: $0 <version> [--latest] [--yes]  (e.g. $0 v0.1.0)}"
 PUSH_LATEST=false
@@ -27,24 +29,34 @@ done
 # Force lowercase to survive env vars set for `docker login` (which is case-sensitive).
 GH_USER="$(echo "${GH_USER:-viktorm}" | tr '[:upper:]' '[:lower:]')"
 IMAGE="ghcr.io/${GH_USER}/vivace"
-GITSHA=$(git rev-parse --short HEAD)
 
-if ! git diff --quiet HEAD; then
-    echo "Warning: working tree has uncommitted changes."
-    echo "  ${IMAGE}:${GITSHA} will claim to be commit ${GITSHA}, but the build"
-    echo "  context included un-committed edits."
+if ! docker image inspect vivace:test >/dev/null 2>&1; then
+    echo "Error: vivace:test not found locally. Build it first:"
+    echo "  docker/build.sh"
+    exit 1
+fi
+
+# docker/build.sh writes the commit on the image, as a label.
+# Without the label docker prints an empty line or "<no value>".
+COMMIT=$(docker image inspect -f '{{index .Config.Labels "vivace.commit"}}' vivace:test || true)
+if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Error: vivace:test was not built with docker/build.sh, so it may hold private files."
+    echo "Build it again:"
+    echo "  docker/build.sh"
+    exit 1
+fi
+GITSHA=${COMMIT:0:7}
+if [[ "$COMMIT" != "$(git rev-parse HEAD)" ]]; then
+    echo "Note: the image holds commit ${GITSHA}, not the current one, $(git rev-parse --short HEAD)."
+fi
+if [[ -z "$(git branch -r --contains "$COMMIT" 2>/dev/null)" ]]; then
+    echo "Warning: commit ${GITSHA} is on no branch of the remote. The push makes it public."
     if $ASSUME_YES; then
         echo "  --yes given, continuing anyway."
     else
         read -rp "Continue? [y/N] " ans
         [[ "$ans" == "y" || "$ans" == "Y" ]] || { echo "Aborted."; exit 1; }
     fi
-fi
-
-if ! docker image inspect vivace:test >/dev/null 2>&1; then
-    echo "Error: vivace:test not found locally. Build it first:"
-    echo "  docker build -f docker/Dockerfile -t vivace:test ."
-    exit 1
 fi
 
 docker tag vivace:test "${IMAGE}:${VERSION}"
@@ -59,4 +71,4 @@ echo
 echo "Pushed:"
 echo "  ${IMAGE}:${VERSION}"
 echo "  ${IMAGE}:${GITSHA}"
-$PUSH_LATEST && echo "  ${IMAGE}:latest"
+if $PUSH_LATEST; then echo "  ${IMAGE}:latest"; fi

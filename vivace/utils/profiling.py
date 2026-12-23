@@ -28,6 +28,8 @@ from datetime import datetime
 import torch
 from torch.profiler import profile, ProfilerActivity, schedule
 
+from vivace.utils.distributed import get_rank
+
 
 @dataclass
 class ProfilingConfig:
@@ -75,7 +77,21 @@ def create_profiler(cfg: ProfilingConfig) -> profile | None:
     return prof
 
 
-def export_and_summarize(
+def export_and_summarize(prof: profile, cfg: ProfilingConfig, run_dir: str) -> str | None:
+    """Export the trace and its summary. Returns the trace path, or None if that failed.
+
+    A failure is printed, not raised: a trace must never cost a run its trained model.
+    The most common one: the run ended before the window, so torch has nothing to export.
+    """
+    try:
+        return _export(prof, cfg, run_dir)
+    except Exception as e:
+        print(f"Profiler: no trace of steps {cfg.start_step}-{cfg.end_step} written. "
+              f"{type(e).__name__}: {e}")
+        return None
+
+
+def _export(
     prof: profile,
     cfg: ProfilingConfig,
     run_dir: str,
@@ -86,6 +102,8 @@ def export_and_summarize(
     Files written to `{output_dir}/`:
       - trace_step{start}-{end}_{timestamp}.json   — Chrome/Perfetto trace
       - summary_step{start}-{end}_{timestamp}.txt  — kernel tables + metadata
+    With several GPUs every process writes its own pair. The names of rank 1, 2, ... end
+    in _rank1, _rank2, ...
 
     The timestamp prevents overwriting when re-profiling the same config.
     The summary is also echoed to stdout (compact version).
@@ -94,7 +112,8 @@ def export_and_summarize(
     os.makedirs(output_dir, exist_ok=True)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    base = f"step{cfg.start_step}-{cfg.end_step}_{timestamp}"
+    rank = f"_rank{get_rank()}" if get_rank() else ""
+    base = f"step{cfg.start_step}-{cfg.end_step}_{timestamp}{rank}"
     trace_path = os.path.join(output_dir, f"trace_{base}.json")
     summary_path = os.path.join(output_dir, f"summary_{base}.txt")
 
