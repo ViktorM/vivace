@@ -52,7 +52,8 @@ def engine_calls(monkeypatch, adapter):
     The value of the fixture is a list: its start, then its calls as (prompts, budgets, adapter).
     """
     adapter("folder")
-    monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD", raising=False)
+    for name in ("VLLM_WORKER_MULTIPROC_METHOD", "VLLM_USE_FLASHINFER_SAMPLER"):
+        monkeypatch.delenv(name, raising=False)
     checkers = []
     monkeypatch.setattr(vivace_eval, "warm_verify_pool", lambda: checkers.append("started"))
 
@@ -71,11 +72,16 @@ def engine_calls(monkeypatch, adapter):
             method = os.environ["VLLM_WORKER_MULTIPROC_METHOD"]
             assert method == "spawn", "a forked engine keeps the pipes of the checkers open"
             calls.append("starts in " + settings["dtype"])
+            assert settings["seed"] == 0, "the default of --seed"
+            assert os.environ["VLLM_USE_FLASHINFER_SAMPLER"] == "0", (
+                "with it and --top-p below 1, the same --seed gives other samples every time")
 
         def collective_rpc(self, method):
             assert method == "end_with_the_run"
 
         def generate(self, prompts, settings, lora_request):
+            assert not any(hasattr(s, "seed") for s in settings), (
+                "sample i of --seed s gets the seed s + i. So --seed 1 would repeat --seed 0")
             if lora_request == ("broken", "folder"):
                 raise RuntimeError("this adapter cannot be loaded")
             calls.append((len(prompts), [s.max_tokens for s in settings], lora_request))

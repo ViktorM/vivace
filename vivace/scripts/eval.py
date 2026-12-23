@@ -51,7 +51,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add("--samples", type=int, default=1, help="answers to each problem")
     add("--temperature", type=float, default=0.0)
     add("--top-p", type=float, default=1.0)
-    add("--seed", type=int, default=0)
+    add("--seed", type=int, default=0, help="another seed gives other samples")
     add("--dtype", default="bfloat16", choices=("bfloat16", "float16", "float32"),
         help="as `dtype` in the recipe of the training run")
     add("--gpu-memory", type=float, default=0.85)
@@ -134,6 +134,8 @@ def main(argv: list[str] | None = None) -> None:
     os.environ.setdefault("VLLM_LOGGING_LEVEL", "WARNING")
     # A forked engine would keep the pipes of the checkers open: a dead checker could stop the run.
     os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    # With --top-p below 1 vLLM's faster sampler gives other samples each time, whatever --seed is.
+    os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
     from vllm.lora.request import LoRARequest
@@ -152,6 +154,7 @@ def main(argv: list[str] | None = None) -> None:
     llm = LLM(
         model=a.model,
         dtype=a.dtype,
+        # Not in SamplingParams: sample 2 of --seed 0 would repeat sample 1 of --seed 1.
         seed=a.seed,
         gpu_memory_utilization=a.gpu_memory,
         tensor_parallel_size=a.tensor_parallel,
@@ -168,7 +171,6 @@ def main(argv: list[str] | None = None) -> None:
                 temperature=a.temperature,
                 top_p=a.top_p,
                 n=a.samples,
-                seed=a.seed,
                 max_tokens=budget,
             )
             for budget in budgets
