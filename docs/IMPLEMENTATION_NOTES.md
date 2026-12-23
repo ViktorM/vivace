@@ -46,9 +46,8 @@ What works:
   behind its `__getattr__`. It passes `device_ids=[self.device.index]`, not `local_rank`, so
   `trainer_gpus=[2,3]` works without an outer CUDA_VISIBLE_DEVICES mask.
 - **Disaggregated DDP pairs trainers and rollout workers 1:1.** The number of rollout GPUs must equal
-  WORLD_SIZE, and the two GPU sets must be disjoint. Each rank owns its vLLM worker and its own NCCL
-  communicator for weight sync, on a rank-spaced port (29600 + 10·rank). There is no global group of trainers
-  and vLLM workers.
+  WORLD_SIZE, and the two GPU sets must be disjoint. Each rank owns its vLLM worker and gives it the new
+  weights itself. There is no global group of trainers and vLLM workers.
 - **Each rank is seeded with `cfg.seed + 1000*rank`.** Seed 41 on rank 1 therefore differs from seed 42 on
   rank 0. `tests/test_rank_divergence.py` verifies this.
 - **Evaluation is sharded.** `_run_eval` gives each rank a contiguous slice of a seed-fixed shuffle. It
@@ -78,8 +77,8 @@ What works:
 Not done:
 
 - **Weight sync into a sharded vLLM (TP > 1).** TP is tensor parallelism: vLLM splits one model over several
-  GPUs. `tensor_parallel_size != 1` raises at init. The worker hard-codes `tp_rank = 0`, and
-  `pack_ipc_handles` builds one handle per full tensor.
+  GPUs. `tensor_parallel_size != 1` raises at init. The buffers of the weight copy lie on one GPU, and
+  every process of a sharded vLLM would have to read them.
 - **Dedicated eval workers (`cfg.eval_gpus`).** The field exists, but constructing the workers is a TODO.
   Evaluation reuses the rollout worker.
 

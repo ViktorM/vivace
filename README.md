@@ -32,7 +32,7 @@ The goals of vivace, in order:
    backends freely with config switches. A rollout is the generation phase of a training step.
 3. **Fast.** Throughput is a design goal, not a later optimization. Rollouts run in the vLLM inference engine
    with CUDA graphs. In colocated mode vLLM sleeps while the trainer works, so one GPU serves both roles.
-   Weight sync, the copy of the trainer's new weights into vLLM, happens in place over CUDA IPC or NCCL. No
+   Weight sync, the copy of the trainer's new weights into vLLM, happens in place over CUDA IPC. No
    forward pass is redundant. A 200-step Qwen2.5-3B run on GSM8K takes about 35 minutes on two 4090s.
 4. **Multi-GPU from day one.** There are [two execution modes](#the-two-execution-modes), disaggregated and
    colocated. Both use DDP (PyTorch's DistributedDataParallel).
@@ -47,8 +47,8 @@ This is the roadmap: first what is built, then what is planned. Built so far:
 - The composable PG zoo: GRPO, DAPO, GSPO, RLOO, Dr.GRPO and CISPO (with the MiniMax-M1 mask)
 - The GSM8K env and the reward functions
 - Single-GPU training with the Hugging Face (HF) sampler
-- A vLLM rollout backend with LoRA hot-swap: the running engine takes the new weights over disk, NCCL or
-  CUDA IPC. LoRA trains small adapter matrices beside the frozen model weights.
+- A vLLM rollout backend with LoRA hot-swap: the running engine takes the new weights over CUDA IPC or disk.
+  LoRA trains small adapter matrices beside the frozen model weights.
 - Disaggregated mode, with separate rollout and trainer GPUs
 - DDP across several trainer GPUs, colocated and disaggregated
 - The MATH (Hendrycks or DeepMath-103K), MATH-500 and AIME envs
@@ -140,7 +140,7 @@ The trainer runs on GPU 0 and vLLM on GPU 1.
 vivace-train --config experiments/gsm8k_1.5b_disaggregated.yaml
 ```
 
-This recipe trains Qwen2.5-1.5B with LoRA. The new weights go from GPU to GPU over NCCL.
+This recipe trains Qwen2.5-1.5B with LoRA.
 
 ### Smoke test
 
@@ -158,31 +158,33 @@ overrides and the comparison commands.
 
 ## The two execution modes
 
-The mode decides how the trainer and vLLM share the GPUs, and with it the weight sync method.
+The mode decides how the trainer and vLLM share the GPUs. The new weights reach vLLM in the same way in both.
 
 ### Colocated
 
 The trainer and vLLM share GPUs and take turns through `vllm.sleep()` and `wake_up()`. This mode needs fewer
-GPUs and uses CUDA IPC for zero-copy weight sync on the same device.
+GPUs.
 
 ```
 GPU 0: [ trainer ] <-> [ vllm worker ]   (single-GPU)
 ```
 
-The weight sync is `ipc`, and a recipe need not say so. `nccl` is refused here, because NCCL cannot connect
-two ranks (processes of a distributed job) on one device. `disk` works for LoRA only and is a slower fallback.
-
 ### Disaggregated
 
-The vLLM rollout workers run on dedicated GPUs and the trainer on others. The trainer pushes updated weights
-to vLLM over NCCL once per step, after all `optim_epochs` passes. A two-GPU set-up:
+The vLLM rollout workers run on dedicated GPUs and the trainer on others. vLLM gets the new weights once per
+step, after all `optim_epochs` passes. A two-GPU set-up:
 
 ```
-GPU 0: [ trainer        ] <--weight sync (NCCL)-- 
+GPU 0: [ trainer        ] --new weights-->
 GPU 1: [ vllm worker    ] --generations-->
 ```
 
-The weight sync is `nccl`, the default. `disk` works for LoRA only and is a fallback in both modes.
+### The weight copy
+
+The default is `weight_sync_method: shared`. The trainer adds the adapter to the base weights and writes the
+result into buffers on vLLM's GPU. vLLM's own loader copies them into its parameters
+(`vivace/utils/weight_sync.py`). Both GPUs must be in one machine. A copy that fails stops the run.
+`weight_sync_method: disk` sends the adapter through a folder instead. It is slower and works for LoRA only.
 
 ### Which config to start from
 
@@ -303,7 +305,7 @@ vivace/                    # installable package
 ├── rollout/               # Rollout backends
 │   ├── hf_sampler.py      # HF generate (single-GPU dev)
 │   ├── multiturn.py       # rollout loop for tool use (stub)
-│   └── vllm_worker.py     # vLLM + weight sync (receive side)
+│   └── vllm_worker.py     # vLLM
 ├── train/
 │   └── trainer.py         # The orchestrator
 ├── eval/
@@ -314,8 +316,7 @@ vivace/                    # installable package
 │   ├── manifest.py        # run_manifest.json: config, commit, versions, seeds
 │   ├── perf.py            # Timer, throughput measurement
 │   ├── profiling.py       # torch.profiler → Chrome trace
-│   ├── weight_sync.py     # NCCL broadcast trainer → vLLM
-│   ├── ipc_sync.py        # CUDA IPC same-GPU sync (colocated)
+│   ├── weight_sync.py     # trained weights → vLLM, on one GPU or on two
 │   ├── checkpointing.py   # stubs (only the final adapter is saved)
 │   └── distributed.py     # init, ranks, barriers, metric reduction
 ├── configs/               # recipes of older experiments
@@ -379,12 +380,9 @@ The reward function and the verifier (`is_correct()`) are the contract. Everythi
 The comment above each command says what it tests.
 
 ```bash
-# Low-level NCCL broadcast smoke
-python -m tests.test_nccl_sync
-
-# 3-step weight-sync end-to-end (fresh / perturb / sync) against a backend
-python -m tests.test_weight_sync --config <path> --method disk
-python -m tests.test_weight_sync --config <path> --method nccl
+# The weight copy with a real vLLM, on one GPU and on two
+CUDA_VISIBLE_DEVICES=0   python -m tests.test_weight_sync --model <model>
+CUDA_VISIBLE_DEVICES=0,1 python -m tests.test_weight_sync --model <model> --sampler 1
 
 # vLLM↔HF logprob equivalence probe (e.g. when debugging RL ratios)
 python -m tests.probe_vllm_hf_logprob --model Qwen/Qwen2.5-0.5B-Instruct
@@ -395,8 +393,7 @@ python -m tests.compare_sync_perf  --runs runs/<a> runs/<b> runs/<c> \
                                    --labels A B C --out runs/cmp.png
 ```
 
-[`docs/weight_sync_approaches.md`](docs/weight_sync_approaches.md) has the design rationale and the
-failure-mode diagnostics.
+[`docs/weight_sync_approaches.md`](docs/weight_sync_approaches.md) compares ways to copy the weights.
 
 ## Where to read on
 

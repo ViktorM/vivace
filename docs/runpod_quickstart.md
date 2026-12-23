@@ -540,7 +540,6 @@ Each entry names a failure and says what to do.
   wake to hold this off. Never set
   `PYTORCH_CUDA_ALLOC_CONF=expandable_segments` in colocated mode, because it
   breaks vLLM sleep.
-- **NCCL timeout on weight sync.** Weight sync is the copy of the trained
-  weights from the trainer to vLLM. Check that both `trainer_gpus` and
-  `rollout_gpus` are on the same node. Multi-node NCCL needs additional set-up
-  (Phase 4).
+- **An error at the first weight sync.** Weight sync is the copy of the trained
+  weights from the trainer to vLLM. It goes through shared GPU memory, so
+  `trainer_gpus` and `rollout_gpus` must be on the same node.

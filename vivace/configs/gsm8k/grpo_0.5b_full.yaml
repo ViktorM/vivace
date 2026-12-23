@@ -1,5 +1,4 @@
-# Full FT on 2 GPUs: trainer on GPU 0, vLLM on GPU 1, NCCL weight broadcast.
-# (NCCL can't connect two ranks on one device, so full FT pairs with disaggregated.)
+# Full FT on 2 GPUs: trainer on GPU 0, vLLM on GPU 1.
 model_name: Qwen/Qwen2.5-0.5B
 env_name: gsm8k
 algo_name: grpo

@@ -10,7 +10,6 @@ Contents:
 - [How to view the trace](#how-to-view-the-trace)
 - [The config options](#the-config-options)
 - [How to read the summary file](#how-to-read-the-summary-file)
-- [Example: compare disk and NCCL weight sync](#example-compare-disk-and-nccl-weight-sync)
 
 ## Profile a run
 
@@ -84,27 +83,10 @@ doubles the profiling overhead. Use it for targeted debugging, not for routine p
 1. **Top CUDA kernels by GPU time.** This table shows which GPU operations dominate. Look for these names:
    - `aten::mm` and `aten::bmm` are matrix multiplications (forward and backward).
    - `flash_*` and `mem_efficient_*` are attention kernels.
-   - `nccl*` is collective communication (weight sync, DDP).
+   - `nccl*` is collective communication (DDP).
    - `aten::copy_` is a transfer between CPU and GPU. Its share should be small.
 
 2. **Top CPU operators.** This table shows the overhead on the CPU side. Large values here suggest CPU
    bottlenecks.
 
 3. **Top memory allocators.** This table shows which operators allocate the most GPU memory.
-
-## Example: compare disk and NCCL weight sync
-
-Weight sync is the step that copies the trainer's new weights into vLLM. This example profiles it with two
-methods. Launch the same disaggregated config (trainer and vLLM on separate GPUs) twice, with the same
-window. Pass `--weight-sync-method disk` in one launch and `nccl` in the other. Give each launch its own
-`output_dir`:
-
-```yaml
-profiling:
-  enabled: true
-  start_step: 5
-  end_step: 8
-  output_dir: runs/profile_disk_sync   # runs/profile_nccl_sync for the nccl launch
-```
-
-Then compare the `weight_sync` range in the two traces, and the `nccl*` kernels in the summary tables.

@@ -1,16 +1,15 @@
 """Compare per-step time, throughput, cumulative wall, and training reward across N runs.
 
 Loads N runs (paths can be either run-dir or specific stats_*.pt) and overlays
-them on the same axes. Useful for sweeping a single dimension — e.g.
-weight_sync_method (disk-nvme vs disk-tmpfs vs ipc), or DDP world size, or
-any A/B/... change to training infrastructure. Two-run comparisons are just
-N=2.
+them on the same axes. Useful for sweeping a single dimension, such as the
+number of trainer processes, or any A/B/... change to training infrastructure.
+Two-run comparisons are just N=2.
 
 Usage:
     python -m tests.compare_sync_perf \\
-        --runs   runs/exp_disk_nvme  runs/exp_disk_shm  runs/exp_ipc \\
-        --labels "disk (NVMe)"       "disk (/dev/shm)"  "IPC"        \\
-        --out    runs/sync_compare_3way.png
+        --runs   runs/one_gpu  runs/two_gpus  runs/four_gpus \\
+        --labels "1 GPU"       "2 GPUs"       "4 GPUs"       \\
+        --out    runs/compare.png
 
 If a run dir contains multiple `stats_*.pt` (e.g. multiple sessions), the
 newest one is used. The first run is treated as the baseline for the
