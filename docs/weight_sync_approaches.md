@@ -283,6 +283,7 @@ should test. It checks:
 - An untrained policy leaves the checkpoint in vLLM as it is.
 - After a change of the adapter exactly the trained weights have changed in
   vLLM, and they are the trainer's, bit by bit.
+- vLLM has a place for every trained weight.
 - Nothing that vLLM had cached is left.
 - The same holds after vLLM has slept (on one GPU).
 - With the untrained policy again, vLLM holds the checkpoint again.

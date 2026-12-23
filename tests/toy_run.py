@@ -436,7 +436,7 @@ def recorded_rl_step(*args, **kwargs):
     rewards_before_the_choice.clear()
     result = rl_step(*args, **kwargs)
     returned = ("loss", "kl", "clip_frac", "grad_norm", "seq_ratio_p50")
-    seen.steps.append({**step, **{key: result[0][key] for key in returned}})
+    seen.steps.append({**step, **{key: result[0].get(key) for key in returned}})
     return result
 
 

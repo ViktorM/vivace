@@ -27,9 +27,7 @@ from vivace.utils.processes import end_with_the_run
 
 
 def unwrap_model(model: nn.Module) -> nn.Module:
-    """Strip DDP / torch.compile / peft wrappers. vLLM's model has none of these,
-    so trainer-side names must match after stripping.
-    """
+    """Strip DDP / torch.compile / peft wrappers, to read the settings of the model itself."""
     base = model
     for _ in range(4):  # safety: max 4 layers of wrapping
         if hasattr(base, "_orig_mod"):            # torch.compile

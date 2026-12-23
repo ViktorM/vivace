@@ -70,11 +70,15 @@ def main() -> int:
         sums = worker.llm.collective_rpc("compute_weight_checksums")[0]
         return {name.split(":")[-1]: digest for name, digest in sums.items()}
 
+    def parts(name: str) -> list[str]:
+        """The names that this weight of vLLM has in the checkpoint."""
+        fused = next((f for f in FUSED if f in name), None)
+        return [name.replace(fused, part) for part in FUSED[fused]] if fused else [name]
+
     def wanted(name: str) -> torch.Tensor | None:
         """What the trainer sent for this weight of vLLM. None: it is not trained."""
-        fused = next((f for f in FUSED if f in name), None)
-        parts = [name.replace(fused, part) for part in FUSED[fused]] if fused else [name]
-        return torch.cat([buffers[n] for n in parts]) if all(n in buffers for n in parts) else None
+        names = parts(name)
+        return torch.cat([buffers[n] for n in names]) if all(n in buffers for n in names) else None
 
     def digest(t: torch.Tensor) -> str:
         return hashlib.sha256(t.cpu().contiguous().view(-1).view(torch.uint8).numpy()).hexdigest()
@@ -127,6 +131,8 @@ def main() -> int:
     checks[f"exactly the trained weights changed ({len(changed)} of {len(now)})"] = (
         set(changed) == trained
     )
+    lost = set(buffers) - {part for name in trained for part in parts(name)}
+    checks[f"vLLM has a place for every trained weight {sorted(lost)[:3]}"] = not lost
     checks["and they are the trainer's, bit by bit"] = all(
         now[n] == digest(expected[n]) for n in trained
     )

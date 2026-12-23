@@ -46,7 +46,7 @@ class _Model(nn.Module):           # a parent so names carry a dotted prefix, as
 def _lora_model(seed=0, dtype=torch.bfloat16):
     torch.manual_seed(seed)
     base = _Model().to(dtype)
-    pm = get_peft_model(base, LoraConfig(r=16, lora_alpha=32, target_modules=["q_proj", "k_proj", "v_proj", "o_proj"], lora_dropout=0.0))
+    pm = get_peft_model(base, LoraConfig(r=16, lora_alpha=64, target_modules=["q_proj", "k_proj", "v_proj", "o_proj"], lora_dropout=0.0))
     return pm
 
 
