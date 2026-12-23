@@ -217,9 +217,11 @@ def test_one_greedy_answer_has_one_score(engine_calls, capsys):
 
 
 def test_a_file_that_cannot_be_written_stops_before_the_engine_starts(tmp_path, engine_calls):
-    command = ["--model", "m", "--samples", "3", "--temperature", "1"]
-    with pytest.raises(IsADirectoryError):
-        vivace_eval.main([*command, "--out", str(tmp_path)])
+    """Neither the file nor the one beside it, which is written first and then renamed."""
+    (tmp_path / "scores.json.new").mkdir()
+    for path in (tmp_path, tmp_path / "scores.json"):
+        with pytest.raises(IsADirectoryError):
+            vivace_eval.main(["--model", "m", "--out", str(path)])
     assert engine_calls == []
 
 
@@ -293,6 +295,15 @@ def test_rescoring_takes_several_files(tmp_path, rescored):
     for name in names:
         write_samples(tmp_path / name, correct=[("5", "5")], incorrect=[])
     assert list(rescored(*names)) == names
+    with pytest.raises(SystemExit, match=r"no file matches \['.*/typo_\*.json'\]"):
+        rescored(*names, "typo_*.json")
+
+
+def test_rescoring_takes_a_file_whose_folder_looks_like_a_pattern(tmp_path, rescored):
+    (tmp_path / "[best]_run").mkdir()
+    name = "eval_samples_final_gsm8k.json"
+    write_samples(tmp_path / "[best]_run" / name, correct=[("5", "5")], incorrect=[])
+    assert list(rescored(f"[best]_run/{name}")) == [name]
 
 
 def test_rescoring_uses_the_rule_of_the_set_in_the_file_name(tmp_path, rescored):

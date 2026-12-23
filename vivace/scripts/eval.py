@@ -16,6 +16,7 @@ It prints for each model and set, in percent:
     mean      samples that are right
     any       problems with at least one right sample          (only with several samples)
     vote      problems whose most frequent answer is right    (only with several samples)
+              Sentences are compared word for word: "It is 12." and "12" are two answers.
     cut_off   samples that use up the whole budget
 
 mean_tokens is the average length of a sample.
@@ -140,7 +141,9 @@ def main(argv: list[str] | None = None) -> None:
     if a.out:           # a path that cannot be written stops here, not after the sampling
         os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
         open(a.out, "a").close()
+        open(a.out + ".new", "w").close()       # it is written first
     os.environ.setdefault("VLLM_LOGGING_LEVEL", "WARNING")
+    os.environ.setdefault("VLLM_USE_FASTOKENS", "1")        # as in training
     # A forked engine would keep the pipes of the checkers open: a dead checker could stop the run.
     os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
     # With --top-p below 1 vLLM's faster sampler gives other samples each time, whatever --seed is.

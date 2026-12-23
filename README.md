@@ -207,7 +207,7 @@ Recipes of older experiments are in `vivace/configs/`.
 
 ```bash
 vivace-eval --model Qwen/Qwen2.5-1.5B --adapter mine=runs/<run>/final_model --sets math500 aime26 \
-    --max-new-tokens 1024 --out scores.json
+    --max-new-tokens 1024 4096 --out scores.json
 ```
 
 It scores the base model and every adapter on all sets, with the prompt and the check of the trainer. With

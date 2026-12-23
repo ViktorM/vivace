@@ -14,7 +14,7 @@
 #   trained     a LoRA adapter of rank 16 on the q, k, v and o matrices of every attention layer
 #   lr          up to its value in 10 steps, then a cosine down to 20 % of it
 model_name: Qwen/Qwen2.5-1.5B
-env_name: math                 # MATH; env_kwargs: {corpus: deepmath} takes a larger set
+env_name: math                 # MATH; `deepmath` is a larger set
 algo_name: dapo
 max_prompt_tokens: 512         # longer prompts are left out of training
 
