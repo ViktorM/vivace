@@ -221,7 +221,7 @@ def test_unparseable_or_fractional_numeric_fields_fail_before_any_model_load():
 
 
 def test_a_recipe_can_start_from_another_and_hold_one_row_for_each_algorithm(write_recipe):
-    """The order is: the base recipe, the recipe, the row of the algorithm, the command line."""
+    """The order is: the base recipe and its row, the recipe and its row, the command line."""
     base = write_recipe("""\
         num_steps: 9
         seed: 3
@@ -241,6 +241,8 @@ def test_a_recipe_can_start_from_another_and_hold_one_row_for_each_algorithm(wri
     assert (cfg.num_steps, cfg.rl.kl_coef) == (5, 0.1), "from the recipe"
     assert cfg.seed == 3, "from the base recipe"
     assert (cfg.rl.loss_type, cfg.rl.lr) == ("gspo", 2e-5), "from the row of gspo"
+    lower = write_recipe("base: base.yaml\nrl: {lr: 1.0e-6}\n", name="lower.yaml")
+    assert load_config(lower).rl.lr == 1e-6, "a recipe also beats the rows of its base"
     empty = write_recipe("base: base.yaml\nrl:\n", name="empty.yaml")
     assert load_config(empty).rl == load_config(base).rl, "an empty block changes nothing"
 
@@ -270,6 +272,12 @@ def test_an_algorithm_that_the_settings_do_not_train_is_refused(write_recipe):
         load_config(dapo, ["algo_name=cispo"])
     for changes in (["algo_name=cispo", "rl.loss_type=cispo"], ["rl.loss_type=cispo"]):
         assert load_config(dapo, changes).rl.loss_type == "cispo", "the command line decides"
+    for name in ("cispo", "cispo_long", "cispo2"):
+        row = write_recipe(f"algo_name: {name}\nalgos: {{{name}: {{lr: 1.0e-5}}}}\n", name="r.yaml")
+        with pytest.raises(ValueError, match=f"row {name} of `algos` trains grpo. Each row needs"):
+            load_config(row)
+    free = write_recipe("algo_name: slow\nalgos: {slow: {lr: 1.0e-5}}\n", name="free.yaml")
+    assert load_config(free).rl.loss_type == "grpo", "a name that is no algorithm is free"
     wrong = write_recipe("algo_name: cispo\nrl: {loss_type: dapo}\n", name="wrong.yaml")
     with pytest.raises(ValueError, match="algo_name is cispo, but rl.loss_type is dapo"):
         load_config(wrong)

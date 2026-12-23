@@ -327,8 +327,8 @@ A new loss is one branch in one function:
 
 1. Open `vivace/algos/policy_gradient.py`.
 2. Add a new branch to the `if/elif` ladder in `compute_loss`. Most variants are 5-15 lines.
-3. Add the new value to the comment that lists the `loss_type` values in `RLConfig` and to the set of accepted
-   names in `validate_rl_config` (both in `vivace/algos/types.py`).
+3. Add the new value to the comment that lists the `loss_type` values in `RLConfig` and to `LOSS_TYPES`
+   (both in `vivace/algos/types.py`).
 4. Optionally add a row to the table `algos` of a recipe in `experiments/`.
 
 That is all: no registry, no plugin file, no new files. Variants compose with any `adv_type` automatically.

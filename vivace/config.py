@@ -14,7 +14,7 @@ from datetime import datetime
 
 import yaml
 
-from vivace.algos.types import RLConfig, validate_rl_config
+from vivace.algos.types import LOSS_TYPES, RLConfig, validate_rl_config
 
 
 @dataclass
@@ -151,13 +151,18 @@ def read_recipe(path: str) -> dict:
     """A YAML file. An empty one has all the defaults.
 
     `base: other.yaml` starts from that file in the same folder: a recipe can say only what differs.
+    Its block `rl` also beats the rows in the table `algos` of the base.
     """
     with open(path) as f:
         recipe = yaml.safe_load(f) or {}
     base = recipe.pop("base", None)
     if base is None:
         return recipe
-    return merge(read_recipe(os.path.join(os.path.dirname(path), base)), recipe)
+    base = read_recipe(os.path.join(os.path.dirname(path), base))
+    for row in (base.get("algos") or {}).values():
+        for name in recipe.get("rl") or {}:
+            (row or {}).pop(name, None)
+    return merge(base, recipe)
 
 
 def choose_algorithm(path: str, recipe: dict, asked: str | None) -> dict:
@@ -177,6 +182,10 @@ def choose_algorithm(path: str, recipe: dict, asked: str | None) -> dict:
         if algo not in rows:
             raise ValueError(f"{path}: --algo is one of {', '.join(rows)}, got {algo}")
         rl = merge(rl, rows[algo] or {})
+        trained = rl.get("loss_type", RLConfig.loss_type)
+        if algo.startswith(LOSS_TYPES) and not algo.startswith(str(trained)):       # also gspo_long
+            raise ValueError(f"{path}: the row {algo} of `algos` trains {trained}. "
+                             "Each row needs its loss_type, and --algo picks the row")
     else:
         trained = rl.get("loss_type", RLConfig.loss_type)
         if default not in (None, trained):

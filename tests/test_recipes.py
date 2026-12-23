@@ -27,7 +27,7 @@ RECIPES = [(path, algo) for path in FILES for algo in rows(path)]
 @pytest.mark.parametrize("path, algo", RECIPES)
 def test_every_recipe_trains_the_algorithm_that_was_asked_for(path, algo):
     cfg = load_config(path, [f"algo_name={algo}"] if algo else [])
-    assert algo in (None, cfg.rl.loss_type)
+    assert algo is None or algo.startswith(cfg.rl.loss_type)    # also a row like gspo_long
 
 
 @pytest.mark.parametrize("path", sorted(glob.glob("vivace/configs/**/*.yaml", recursive=True)))
