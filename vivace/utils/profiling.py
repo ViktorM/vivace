@@ -48,7 +48,7 @@ class ProfilingConfig:
             # f.type is a text here, such as "int" or "str | None".
             if value != f.default and type(value).__name__ not in f.type:
                 raise ValueError(f"profiling: {f.name} expects {f.type}, got {value!r}")
-        if not 0 <= self.start_step < self.end_step:
+        if self.enabled and not 0 <= self.start_step < self.end_step:
             raise ValueError(f"profiling needs 0 <= start_step < end_step, got {self.start_step} "
                              f"and {self.end_step}")
 

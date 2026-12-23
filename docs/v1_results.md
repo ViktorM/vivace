@@ -316,8 +316,8 @@ the number of problems solved.
 
 *The gsm8k transfer column is a re-evaluation of the saved adapters after the
 runs, at a budget of 1024 tokens and with answer extraction that looks at the
-boxed answer first. The numbers measured inside the
-runs carry the two eval artifacts of finding 3.
+boxed answer first (`tools/reeval_budget.py` of commit 28e35f8). The numbers
+measured inside the runs carry the two eval artifacts of finding 3.
 
 ### Findings of the Math sweep
 

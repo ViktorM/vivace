@@ -18,9 +18,12 @@ from vivace.envs import ENV_REGISTRY, Example, make_env
 
 
 def main(patterns: list[str]) -> None:
-    files = sorted({path for pattern in patterns for path in glob.glob(pattern)})
-    if not files:
-        sys.exit(f"no file matches {patterns}\n\n{__doc__}")
+    # A file that exists is taken as it is: its folder can be called `[best] run`.
+    found = {p: [p] if os.path.isfile(p) else glob.glob(p) for p in patterns}
+    missing = [pattern for pattern, files in found.items() if not files]
+    if missing or not patterns:
+        sys.exit(f"no file matches {missing}\n\n{__doc__}")
+    files = sorted({path for files in found.values() for path in files})
     print(f"{'file':<90} {'n':>5} {'was %':>7} {'is %':>7} {'+':>4} {'-':>4}")
     for path in files:
         match = re.fullmatch(r"eval_samples_[^_]+_(.+)\.json", os.path.basename(path))

@@ -151,8 +151,9 @@ vivace-train --config experiments/gsm8k_0.5b.yaml --num-steps 5
 ```
 
 Every run gets a folder of its own, `runs/<recipe>_<loss>_seed<seed>_<date>_<time>_<random number>`, or the
-one that `--run-dir` names. A folder that already holds a run is refused. `--print-config` prints every
-setting and stops. Set `WANDB_MODE=disabled` if you want to skip wandb.
+one that `--run-dir` names. A folder that already holds the results of a run is refused. Two runs at the
+same time need two folders. `--print-config` prints every setting and stops. Set `WANDB_MODE=disabled` if
+you want to skip wandb.
 [docs/running_experiments.md](docs/running_experiments.md) has the full launch pattern, the sync-method
 overrides and the comparison commands.
 
@@ -208,7 +209,7 @@ Recipes of older experiments are in `vivace/configs/`.
 
 ```bash
 vivace-eval --model Qwen/Qwen2.5-1.5B --adapter mine=runs/<run>/final_model --sets math500 aime26 \
-    --max-new-tokens 1024 --out scores.json
+    --max-new-tokens 1024 4096 --out scores.json
 ```
 
 It scores the base model and every adapter on all sets, with the prompt and the check of the trainer. With
@@ -334,8 +335,8 @@ A new loss is one branch in one function:
 
 1. Open `vivace/algos/policy_gradient.py`.
 2. Add a new branch to the `if/elif` ladder in `compute_loss`. Most variants are 5-15 lines.
-3. Add the new value to the comment that lists the `loss_type` values in `RLConfig` and to the set of accepted
-   names in `validate_rl_config` (both in `vivace/algos/types.py`).
+3. Add the new value to the comment that lists the `loss_type` values in `RLConfig` and to `LOSS_TYPES`
+   (both in `vivace/algos/types.py`).
 4. Optionally add a row to the table `algos` of a recipe in `experiments/`.
 
 That is all: no registry, no plugin file, no new files. Variants compose with any `adv_type` automatically.

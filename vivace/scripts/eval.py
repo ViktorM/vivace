@@ -16,6 +16,7 @@ It prints for each model and set, in percent:
     mean      samples that are right
     any       problems with at least one right sample          (only with several samples)
     vote      problems whose most frequent answer is right    (only with several samples)
+              Sentences are compared word for word: "It is 12." and "12" are two answers.
     cut_off   samples that use up the whole budget
 
 mean_tokens is the average length of a sample.
@@ -26,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from functools import partial
 
 from vivace.envs import ENV_REGISTRY, make_env
@@ -51,7 +53,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add("--samples", type=int, default=1, help="answers to each problem")
     add("--temperature", type=float, default=0.0)
     add("--top-p", type=float, default=1.0)
-    add("--seed", type=int, default=0)
+    add("--seed", type=int, default=0, help="another seed gives other samples")
     add("--dtype", default="bfloat16", choices=("bfloat16", "float16", "float32"),
         help="as `dtype` in the recipe of the training run")
     add("--gpu-memory", type=float, default=0.85)
@@ -69,16 +71,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return a
 
 
+def adapter_settings(folder: str) -> dict:
+    with open(os.path.join(folder, "adapter_config.json")) as f:
+        return json.load(f)
+
+
 def max_lora_rank(folders: list[str]) -> int:
     """Room for the largest of these adapters, in a size that vLLM takes.
 
     It reads every adapter's settings. So a wrong folder stops the command here, and not when the
     base model has answered everything.
     """
-    ranks = []
-    for folder in folders:
-        with open(os.path.join(folder, "adapter_config.json")) as f:
-            ranks.append(json.load(f)["r"])
+    ranks = [adapter_settings(folder)["r"] for folder in folders]
     sizes = (8, 16, 32, 64, 128, 256, 320, 512)
     return next((size for size in sizes if size >= max(ranks)), max(ranks))
 
@@ -127,13 +131,23 @@ def main(argv: list[str] | None = None) -> None:
     if adapters:
         rank = max_lora_rank([folder for _, folder in adapters])
         lora = dict(enable_lora=True, max_lora_rank=rank, max_cpu_loras=len(adapters))
+    for name, folder in adapters:
+        trained_on = adapter_settings(folder).get("base_model_name_or_path")
+        # vLLM says nothing as long as the sizes fit
+        if trained_on and os.path.realpath(trained_on) != os.path.realpath(a.model):
+            print(f"vivace-eval: adapter {name} was trained on {trained_on}, not on {a.model}",
+                  file=sys.stderr)
     warm_verify_pool()  # forks processes, so it comes before vLLM starts threads
     if a.out:           # a path that cannot be written stops here, not after the sampling
         os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
         open(a.out, "a").close()
+        open(a.out + ".new", "w").close()       # it is written first
     os.environ.setdefault("VLLM_LOGGING_LEVEL", "WARNING")
+    os.environ.setdefault("VLLM_USE_FASTOKENS", "1")        # as in training
     # A forked engine would keep the pipes of the checkers open: a dead checker could stop the run.
     os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    # With --top-p below 1 vLLM's faster sampler gives other samples each time, whatever --seed is.
+    os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
     from vllm.lora.request import LoRARequest
@@ -152,6 +166,7 @@ def main(argv: list[str] | None = None) -> None:
     llm = LLM(
         model=a.model,
         dtype=a.dtype,
+        # Not in SamplingParams: sample 2 of --seed 0 would repeat sample 1 of --seed 1.
         seed=a.seed,
         gpu_memory_utilization=a.gpu_memory,
         tensor_parallel_size=a.tensor_parallel,
@@ -168,7 +183,6 @@ def main(argv: list[str] | None = None) -> None:
                 temperature=a.temperature,
                 top_p=a.top_p,
                 n=a.samples,
-                seed=a.seed,
                 max_tokens=budget,
             )
             for budget in budgets

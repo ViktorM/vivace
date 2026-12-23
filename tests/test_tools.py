@@ -36,9 +36,10 @@ def adapter(tmp_path, monkeypatch):
     """adapter(name, rank) makes the folder of an adapter."""
     monkeypatch.chdir(tmp_path)
 
-    def make(name, rank=16):
+    def make(name, rank=16, trained_on="m"):
         os.makedirs(name)
-        (tmp_path / name / "adapter_config.json").write_text(json.dumps({"r": rank}))
+        settings = {"r": rank, "base_model_name_or_path": trained_on}
+        (tmp_path / name / "adapter_config.json").write_text(json.dumps(settings))
         return name
 
     return make
@@ -52,7 +53,8 @@ def engine_calls(monkeypatch, adapter):
     The value of the fixture is a list: its start, then its calls as (prompts, budgets, adapter).
     """
     adapter("folder")
-    monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD", raising=False)
+    for name in ("VLLM_WORKER_MULTIPROC_METHOD", "VLLM_USE_FLASHINFER_SAMPLER"):
+        monkeypatch.delenv(name, raising=False)
     checkers = []
     monkeypatch.setattr(vivace_eval, "warm_verify_pool", lambda: checkers.append("started"))
 
@@ -71,11 +73,16 @@ def engine_calls(monkeypatch, adapter):
             method = os.environ["VLLM_WORKER_MULTIPROC_METHOD"]
             assert method == "spawn", "a forked engine keeps the pipes of the checkers open"
             calls.append("starts in " + settings["dtype"])
+            assert settings["seed"] == 0, "the default of --seed"
+            assert os.environ["VLLM_USE_FLASHINFER_SAMPLER"] == "0", (
+                "with it and --top-p below 1, the same --seed gives other samples every time")
 
         def collective_rpc(self, method):
             assert method == "end_with_the_run"
 
         def generate(self, prompts, settings, lora_request):
+            assert not any(hasattr(s, "seed") for s in settings), (
+                "sample i of --seed s gets the seed s + i. So --seed 1 would repeat --seed 0")
             if lora_request == ("broken", "folder"):
                 raise RuntimeError("this adapter cannot be loaded")
             calls.append((len(prompts), [s.max_tokens for s in settings], lora_request))
@@ -178,6 +185,22 @@ def test_vllm_gets_room_for_the_largest_adapter(adapter, ranks, room):
     assert vivace_eval.max_lora_rank(folders) == room
 
 
+def test_an_adapter_of_another_model_is_named(adapter, engine_calls, capsys):
+    """vLLM takes it as long as the sizes fit, for example with the instruct model of that size."""
+    adapter("other", trained_on="m-Instruct")
+    vivace_eval.main(["--model", "m", "--adapter", "a=folder", "--adapter", "b=other"])
+    assert capsys.readouterr().err == "vivace-eval: adapter b was trained on m-Instruct, not on m\n"
+
+
+def test_an_adapter_of_the_same_folder_is_not_named(tmp_path, adapter, engine_calls, capsys):
+    """Training notes the folder of a local model as it was typed. Here it is typed differently."""
+    (tmp_path / "models" / "mine").mkdir(parents=True)
+    adapter("same", trained_on=str(tmp_path / "models" / "mine"))
+    adapter("older", trained_on=None)
+    vivace_eval.main(["--model", "models/mine/", "--adapter", "a=same", "--adapter", "b=older"])
+    assert capsys.readouterr().err == ""
+
+
 def test_a_missing_adapter_stops_before_the_engine_starts(engine_calls):
     with pytest.raises(FileNotFoundError, match="no_such_folder/adapter_config.json"):
         vivace_eval.main(["--model", "m", "--adapter", "mine=no_such_folder"])
@@ -194,9 +217,11 @@ def test_one_greedy_answer_has_one_score(engine_calls, capsys):
 
 
 def test_a_file_that_cannot_be_written_stops_before_the_engine_starts(tmp_path, engine_calls):
-    command = ["--model", "m", "--samples", "3", "--temperature", "1"]
-    with pytest.raises(IsADirectoryError):
-        vivace_eval.main([*command, "--out", str(tmp_path)])
+    """Neither the file nor the one beside it, which is written first and then renamed."""
+    (tmp_path / "scores.json.new").mkdir()
+    for path in (tmp_path, tmp_path / "scores.json"):
+        with pytest.raises(IsADirectoryError):
+            vivace_eval.main(["--model", "m", "--out", str(path)])
     assert engine_calls == []
 
 
@@ -270,6 +295,15 @@ def test_rescoring_takes_several_files(tmp_path, rescored):
     for name in names:
         write_samples(tmp_path / name, correct=[("5", "5")], incorrect=[])
     assert list(rescored(*names)) == names
+    with pytest.raises(SystemExit, match=r"no file matches \['.*/typo_\*.json'\]"):
+        rescored(*names, "typo_*.json")
+
+
+def test_rescoring_takes_a_file_whose_folder_looks_like_a_pattern(tmp_path, rescored):
+    (tmp_path / "[best]_run").mkdir()
+    name = "eval_samples_final_gsm8k.json"
+    write_samples(tmp_path / "[best]_run" / name, correct=[("5", "5")], incorrect=[])
+    assert list(rescored(f"[best]_run/{name}")) == [name]
 
 
 def test_rescoring_uses_the_rule_of_the_set_in_the_file_name(tmp_path, rescored):

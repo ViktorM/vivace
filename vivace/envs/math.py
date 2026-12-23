@@ -227,6 +227,9 @@ class MathSetEnv(Env):
         self.max_difficulty = max_difficulty
         self.drop_binary = drop_binary
         self.keep = {"train": n_train, "eval": n_eval}
+        for split, n in self.keep.items():
+            if n is not None and getattr(self.set, split) is None:
+                raise ValueError(f"{name} has no {split!r} split: n_{split} would do nothing")
         self._splits: dict[str, list[Example]] = {}
 
     def reward_breakdown(

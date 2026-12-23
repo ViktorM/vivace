@@ -147,7 +147,10 @@ def _print_training_info(
     eval_str = ",".join(cfg.eval_envs) if cfg.eval_envs else train_str
     print(f"  Env:             train={train_str}  eval={eval_str}")
     print(f"  Algo:            {cfg.rl.loss_type} / {cfg.rl.adv_type}")
-    print(f"  Batch:           {cfg.rl.batch_size} prompts x {cfg.rl.group_size} group x {cfg.rl.grad_accum_steps} accum")
+    rl, n_gpus = cfg.rl, len(cfg.trainer_gpus)
+    responses = rl.batch_size * rl.group_size * rl.grad_accum_steps * n_gpus
+    print(f"  Batch:           {rl.batch_size} prompts x {rl.group_size} group x {rl.grad_accum_steps} accum "
+          f"x {n_gpus} trainer GPUs = {responses} responses")
     print(f"  LR:              {cfg.rl.lr}")
     print(f"  KL coef:         {cfg.rl.kl_coef}")
     print(f"  Steps:           {cfg.num_steps}")

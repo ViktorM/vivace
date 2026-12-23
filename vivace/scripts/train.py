@@ -99,11 +99,12 @@ def main(argv: list[str] | None = None) -> None:
         cfg = load_config(path, changes)
         if rank_0 and not only_print:
             refuse_used_folder(cfg.run_dir)
-    except (OSError, ValueError) as mistake:            # its message is enough
+    except (OSError, ValueError, yaml.YAMLError) as mistake:    # its message is enough
         sys.exit(f"vivace-train: {mistake}")
     if only_print:
         settings = asdict(cfg) | {"lora_target_modules": list(cfg.lora_target_modules)}
-        print(yaml.safe_dump(settings, sort_keys=False), end="")
+        if rank_0:
+            print(yaml.safe_dump(settings, sort_keys=False), end="")
         return
     set_environment(cfg)
     from vivace.train.trainer import Trainer

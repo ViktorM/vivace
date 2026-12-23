@@ -14,7 +14,7 @@ from datetime import datetime
 
 import yaml
 
-from vivace.algos.types import RLConfig, validate_rl_config
+from vivace.algos.types import LOSS_TYPES, RLConfig, validate_rl_config
 
 
 @dataclass
@@ -53,7 +53,7 @@ class TrainerConfig:
     # Or sdpa, which needs no extra package, or eager, the slowest.
     attn_implementation: str = "flash_attention_2"
     compile_model: bool = False                     # torch.compile
-    # Half the memory of the activations for about 30% more time a step.
+    # A pass needs a third to half of the memory, for about 30% more time a step.
     gradient_checkpointing: bool = False
 
     # ----- LoRA -----
@@ -152,13 +152,18 @@ def read_recipe(path: str) -> dict:
     """A YAML file. An empty one has all the defaults.
 
     `base: other.yaml` starts from that file in the same folder: a recipe can say only what differs.
+    Its block `rl` also beats the rows in the table `algos` of the base.
     """
     with open(path) as f:
         recipe = yaml.safe_load(f) or {}
     base = recipe.pop("base", None)
     if base is None:
         return recipe
-    return merge(read_recipe(os.path.join(os.path.dirname(path), base)), recipe)
+    base = read_recipe(os.path.join(os.path.dirname(path), base))
+    for row in (base.get("algos") or {}).values():
+        for name in recipe.get("rl") or {}:
+            (row or {}).pop(name, None)
+    return merge(base, recipe)
 
 
 def choose_algorithm(path: str, recipe: dict, asked: str | None) -> dict:
@@ -178,6 +183,10 @@ def choose_algorithm(path: str, recipe: dict, asked: str | None) -> dict:
         if algo not in rows:
             raise ValueError(f"{path}: --algo is one of {', '.join(rows)}, got {algo}")
         rl = merge(rl, rows[algo] or {})
+        trained = rl.get("loss_type", RLConfig.loss_type)
+        if algo.startswith(LOSS_TYPES) and not algo.startswith(str(trained)):       # also gspo_long
+            raise ValueError(f"{path}: the row {algo} of `algos` trains {trained}. "
+                             "Each row needs its loss_type, and --algo picks the row")
     else:
         trained = rl.get("loss_type", RLConfig.loss_type)
         if default not in (None, trained):
@@ -208,7 +217,7 @@ def typed(name: str, value):
         raise wrong
     if kind in ("int", "float"):
         try:
-            number = float(value)
+            number = float("inf" if value == ".inf" else value)         # YAML writes it with a dot
         except (TypeError, ValueError):
             raise wrong from None
         if kind == "int" and not number.is_integer():
@@ -235,6 +244,8 @@ def apply_change(recipe: dict, change: str) -> None:
     name, eq, raw = change.partition("=")
     if not eq:
         raise ValueError(f"--set expects FIELD=VALUE, got: {change!r}")
+    if name == "rl":
+        raise ValueError("--set rl=... would drop the other settings of the block: write rl.lr=...")
     declared, value = FIELD_TYPES.get(name, ""), raw.strip()
     as_it_stands = declared.startswith(("str", "int", "float")) and value not in ("", "~", "null")
     if not as_it_stands or ("list" in declared and value.startswith("[")):
@@ -359,6 +370,7 @@ def validate(cfg: TrainerConfig, processes: int) -> None:
     need(len(cfg.train_sets) > 0, "env_name is empty: name the training set")
     need(len(cfg.train_sets) == 1 or cfg.eval_envs, "several training sets: name the eval_envs")
     scored = cfg.eval_envs or cfg.train_sets
+    need(len(set(scored)) == len(scored), f"eval_envs names a set twice: {scored}")
     sets = {"env_kwargs": cfg.train_sets, "eval_env_kwargs": scored, "eval_max_new_tokens": scored}
     for key, names in sets.items():
         value = getattr(cfg, key)

@@ -116,23 +116,27 @@ def test_reading_settings_does_not_import_torch():
     ("eval_interval=-1", "eval_interval"),
     ("eval_max_new_tokens=[1, 2, 3]", "eval_max_new_tokens"),
     ("env_name=[gsm8k, math]", "eval_envs"),                # which of them would be scored?
+    ("eval_envs=[math500, math500]", "math500"),            # one result would hide the other
     ("env_name=[]", "env_name"),
     ("dtype=fp8", "dtype"),
     ("vllm_max_model_len=256", "vllm_max_model_len"),       # no room for a prompt
     ("rl.lr=null", "rl.lr"),
     ("rl.batch_size=two", "rl.batch_size"),
     ("num_stepz=3", "num_stepz"),
+    ("rl={lr: 1.0e-5}", "rl.lr="),                          # it would drop the rest of the block
 ])
 def test_impossible_settings_are_refused_and_named(change, named):
     with pytest.raises(ValueError, match=named):
         _cfg(change)
 
 
-def test_the_start_command_tells_a_mistake_without_a_traceback():
+def test_the_start_command_tells_a_mistake_without_a_traceback(write_recipe):
     with pytest.raises(SystemExit, match="^vivace-train: unknown setting 'num_stepz'$"):
         main(["--config", COLO, "--set", "num_stepz=3"])
     with pytest.raises(SystemExit, match="^vivace-train: .*no_such_file.yaml"):
         main(["--config", "no_such_file.yaml"])
+    with pytest.raises(SystemExit, match="(?s)^vivace-train: .*mine.yaml.*line 2"):
+        main(["--config", write_recipe("rl: {lr: 1.0e-5\nseed: 7\n")])     # a bracket is missing
 
 
 def test_vllm_must_have_room_for_the_longest_prompt_and_response():
@@ -195,6 +199,8 @@ def test_numeric_fields_get_their_declared_type():
     assert all(isinstance(v, float) for v in (c.rl.lr, c.rl.adam_eps, c.rl.kl_coef))
     assert c.rl.batch_size == 2 and isinstance(c.rl.batch_size, int) and c.num_steps == 20
     assert _cfg("seed=010").seed == 10, "YAML reads 010 as 8"
+    for infinity in ("inf", ".inf"):            # --print-config writes the second one
+        assert _cfg(f"rl.clip_cispo_high={infinity}").rl.clip_cispo_high == float("inf")
 
 
 def test_numeric_strings_in_yaml_are_coerced_and_optional_ints_stay_none(write_recipe):
@@ -223,7 +229,7 @@ def test_unparseable_or_fractional_numeric_fields_fail_before_any_model_load():
 
 
 def test_a_recipe_can_start_from_another_and_hold_one_row_for_each_algorithm(write_recipe):
-    """The order is: the base recipe, the recipe, the row of the algorithm, the command line."""
+    """The order is: the base recipe and its row, the recipe and its row, the command line."""
     base = write_recipe("""\
         num_steps: 9
         seed: 3
@@ -243,6 +249,8 @@ def test_a_recipe_can_start_from_another_and_hold_one_row_for_each_algorithm(wri
     assert (cfg.num_steps, cfg.rl.kl_coef) == (5, 0.1), "from the recipe"
     assert cfg.seed == 3, "from the base recipe"
     assert (cfg.rl.loss_type, cfg.rl.lr) == ("gspo", 2e-5), "from the row of gspo"
+    lower = write_recipe("base: base.yaml\nrl: {lr: 1.0e-6}\n", name="lower.yaml")
+    assert load_config(lower).rl.lr == 1e-6, "a recipe also beats the rows of its base"
     empty = write_recipe("base: base.yaml\nrl:\n", name="empty.yaml")
     assert load_config(empty).rl == load_config(base).rl, "an empty block changes nothing"
 
@@ -272,6 +280,12 @@ def test_an_algorithm_that_the_settings_do_not_train_is_refused(write_recipe):
         load_config(dapo, ["algo_name=cispo"])
     for changes in (["algo_name=cispo", "rl.loss_type=cispo"], ["rl.loss_type=cispo"]):
         assert load_config(dapo, changes).rl.loss_type == "cispo", "the command line decides"
+    for name in ("cispo", "cispo_long", "cispo2"):
+        row = write_recipe(f"algo_name: {name}\nalgos: {{{name}: {{lr: 1.0e-5}}}}\n", name="r.yaml")
+        with pytest.raises(ValueError, match=f"row {name} of `algos` trains grpo. Each row needs"):
+            load_config(row)
+    free = write_recipe("algo_name: slow\nalgos: {slow: {lr: 1.0e-5}}\n", name="free.yaml")
+    assert load_config(free).rl.loss_type == "grpo", "a name that is no algorithm is free"
     wrong = write_recipe("algo_name: cispo\nrl: {loss_type: dapo}\n", name="wrong.yaml")
     with pytest.raises(ValueError, match="algo_name is cispo, but rl.loss_type is dapo"):
         load_config(wrong)
@@ -326,3 +340,10 @@ def test_the_settings_can_be_printed_and_read_back(write_recipe, capsys):
     main(["--config", COLO, "--lr", "3e-5", "--run-dir", "runs/mine", "--print-config"])
     printed = capsys.readouterr().out
     assert load_config(write_recipe(printed)) == _cfg("rl.lr=3e-5", "run_dir=runs/mine")
+
+
+def test_with_torchrun_one_process_prints_the_settings(monkeypatch, capsys):
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("RANK", "1")
+    main(["--config", COLO, "--print-config"])
+    assert capsys.readouterr().out == ""
