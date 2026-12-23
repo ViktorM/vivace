@@ -1,37 +1,82 @@
 # vivace
 
-A hackable, high-throughput RL post-training lab for language models.
-Minimal by design, extensible by layout. Built for research and fast iteration.
+vivace is a research codebase for reinforcement learning (RL) post-training of language models, and
+potentially of vision-language models. A pretrained model answers problems, a reward function scores the
+answers, and the model trains on the scores. vivace is minimal by design, laid out to be extended, and built
+for research and fast iteration.
 
-## What this is
+This page is for someone new to the repo. Contents:
 
-A research codebase for running RL post-training experiments on
-language models (and potentially vision-language models). The goals, in order:
+- [What vivace is](#what-vivace-is)
+- [What is built and what is planned](#what-is-built-and-what-is-planned)
+- [What vivace is not](#what-vivace-is-not)
+- [Install](#install)
+- [Run a first training](#run-a-first-training)
+- [The two execution modes](#the-two-execution-modes)
+- [Benchmark results](#benchmark-results)
+- [The CISPO recipe](#the-cispo-recipe)
+- [Repository layout](#repository-layout)
+- [How to add a loss variant](#how-to-add-a-loss-variant)
+- [How to add a benchmark](#how-to-add-a-benchmark)
+- [Tests](#tests)
+- [Where to read on](#where-to-read-on)
 
-1. **Readable.** The composable PG zoo lives in a single file you can understand in one sitting.
-2. **Hackable.** Swap loss functions, advantage estimators, reward functions, benchmarks, and rollout backends freely via config switches.
-3. **Fast.** Throughput is a design goal, not a later optimization: vLLM rollouts with CUDA
-   graphs, colocated sleep/wake so one GPU serves both roles, in-place IPC/NCCL weight
-   sync, no redundant forward passes. A 200-step Qwen2.5-3B run on GSM8K takes ~35 min
-   on two 4090s.
-4. **Multi-GPU from day one.** Two execution modes: *disaggregated* (vLLM rollout workers
-   on dedicated GPUs, trainer on others) and *colocated* (rollout and training share GPUs,
-   time-multiplexed via vLLM sleep/wake). DDP in both.
-5. **Multiple benchmarks.** GSM8K, MATH (Hendrycks train), MATH-500, AIME 2024/2025/2026 —
-   behind one `Env` interface. Train on one env, eval on many in the same step.
-   DeepMath-103K, Omni-MATH, and agentic/tool-use envs on the roadmap.
-6. **Not a framework.** No plugin system, no registry, no abstract factories. Just code.
+## What vivace is
 
-## What this is not
+The goals of vivace, in order:
 
-- A heavyweight framework. No plugin DSL, no abstract factory soup, no command bus.
-  You can `pip install -e .`, subclass `Env`, and `register_env("my_env", MyEnv)`
-  to plug a custom benchmark into a yaml-driven run — but the codebase itself stays
-  small enough to read end-to-end.
-- A replacement for verl, OpenRLHF, TRL, or slime. Those are excellent. This is for
-  research and for experiments where those libraries get in the way.
+1. **Readable.** The composable zoo of policy-gradient (PG) losses lives in a single file that you can
+   understand in one sitting.
+2. **Hackable.** You swap loss functions, advantage estimators, reward functions, benchmarks and rollout
+   backends freely with config switches. A rollout is the generation phase of a training step.
+3. **Fast.** Throughput is a design goal, not a later optimization. Rollouts run in the vLLM inference engine
+   with CUDA graphs. In colocated mode vLLM sleeps while the trainer works, so one GPU serves both roles.
+   Weight sync, the copy of the trainer's new weights into vLLM, happens in place over CUDA IPC or NCCL. No
+   forward pass is redundant. A 200-step Qwen2.5-3B run on GSM8K takes about 35 minutes on two 4090s.
+4. **Multi-GPU from day one.** There are [two execution modes](#the-two-execution-modes), disaggregated and
+   colocated. Both use DDP (PyTorch's DistributedDataParallel).
+5. **Multiple benchmarks.** GSM8K, MATH (Hendrycks train), MATH-500 and AIME 2024/2025/2026 sit behind one
+   `Env` interface. An env is one benchmark. A run trains on one env and evaluates on many in the same step.
+6. **Not a framework.** It is just code. [What vivace is not](#what-vivace-is-not) says what that excludes.
+
+## What is built and what is planned
+
+This is the roadmap: first what is built, then what is planned. Built so far:
+
+- The composable PG zoo: GRPO, DAPO, GSPO, RLOO, Dr.GRPO and CISPO (with the MiniMax-M1 mask)
+- The GSM8K env and the reward functions
+- Single-GPU training with the Hugging Face (HF) sampler
+- A vLLM rollout backend with LoRA hot-swap: the running engine takes the new weights over disk, NCCL or
+  CUDA IPC. LoRA trains small adapter matrices beside the frozen model weights.
+- Disaggregated mode, with separate rollout and trainer GPUs
+- DDP across several trainer GPUs, colocated and disaggregated
+- The MATH (Hendrycks or DeepMath-103K), MATH-500 and AIME envs
+- A trainer with several eval envs
+
+Planned:
+
+- FSDP (PyTorch's FullyShardedDataParallel) for large models
+- An Omni-MATH env
+- An optional SFT (supervised fine-tuning) warmup path
+- Agentic envs with tool use: rollout hooks for a calculator, Python and search
+- RL with self-distillation
+- Training of vision-language models (VLMs)
+- Speedrun configs and a leaderboard
+
+## What vivace is not
+
+vivace does not try to be either of these:
+
+- **A heavyweight framework.** There is no plugin system or DSL, no abstract factory soup and no command bus.
+  The envs sit in one plain dict, `ENV_REGISTRY`. You can `pip install -e .`, subclass `Env` and call
+  `register_env("my_env", MyEnv)` to plug a custom benchmark into a YAML-driven run. The codebase itself stays
+  small enough to read end to end.
+- **A replacement for verl, OpenRLHF, TRL or slime.** Those are excellent. vivace is for research and for
+  experiments where those libraries get in the way.
 
 ## Install
+
+Clone the repo, create a virtual environment with uv and install the package. The last command is optional.
 
 ```bash
 git clone https://github.com/ViktorM/vivace.git
@@ -43,33 +88,39 @@ uv pip install -e ".[dev]"
 uv pip install -e ".[qwen35]"
 ```
 
-The stack is pinned to `torch==2.13.0` and `vllm==0.32.0`. torch 2.13.0 is the
-newest torch that flash-attn 2.8.3 compiles against as published (torch 2.14
-headers need C++20), and vLLM 0.32.0 is the newest vLLM built for it (0.33 and
-0.34 pin torch 2.14.0). pyproject routes torch to the cu130 wheel index (the PyPI
-vLLM wheel is itself a CUDA 13 build). For the exact locked set (vllm 0.32.0,
-torch 2.13.0+cu130, transformers 5.19.0, peft 0.22.0, flash-attn 2.8.3) use
-`uv sync --frozen --extra dev`; flash-attn builds from source and needs a
-CUDA 13 `nvcc`.
+The stack is pinned to `torch==2.13.0` and `vllm==0.32.0`, for these reasons:
 
-### Upgrading an existing venv
+- torch 2.13.0 is the newest torch that flash-attn 2.8.3 compiles against as published. torch 2.14 headers
+  need C++20.
+- vLLM 0.32.0 is the newest vLLM built for that torch. vLLM 0.33 and 0.34 pin torch 2.14.0.
+- pyproject routes torch to the cu130 wheel index, because the PyPI vLLM wheel is itself a CUDA 13 build.
+
+`uv sync --frozen --extra dev` installs the exact locked set: vllm 0.32.0, torch 2.13.0+cu130, transformers
+5.19.0, peft 0.22.0 and flash-attn 2.8.3. flash-attn builds from source and needs a CUDA 13 `nvcc`.
+
+### Upgrade an existing environment
+
+To upgrade an existing virtual environment:
 
 ```bash
 uv pip install -e ".[dev]" --upgrade
 ```
 
-Or upgrade load-bearing packages explicitly:
+Or upgrade the load-bearing packages explicitly:
+
 ```bash
 uv pip install --upgrade "vllm==0.32.0" "transformers>=5.16.1,<5.20" "torch==2.13.0" "peft>=0.22"
 ```
 
-## Quickstart
+## Run a first training
 
-Two end-to-end recipes to verify your setup. Both train on GSM8K with LoRA
-r=16 and the DAPO loss + RLOO advantages: colocated runs Qwen2.5-0.5B-Instruct
-on one GPU, disaggregated runs Qwen2.5-1.5B across two.
+Two end-to-end recipes verify your set-up. Both train on GSM8K with LoRA r=16, the DAPO loss and RLOO
+advantages. The colocated recipe runs Qwen2.5-0.5B-Instruct on one GPU. The disaggregated recipe runs
+Qwen2.5-1.5B across two.
 
-### Colocated — single GPU (trainer + vLLM share one device)
+### Colocated: one GPU
+
+The trainer and vLLM share one device.
 
 ```bash
 python -m vivace.scripts.train \
@@ -77,12 +128,16 @@ python -m vivace.scripts.train \
     --num-steps 200 \
     --run-dir "runs/colo_$(date +%Y%m%d_%H%M%S)"
 ```
-Baseline 0% → ~43% accuracy in 200 steps (measured on the 2×4090 DDP variant
-of this config; the single-GPU run sees half the batch per step).
-Uses `weight_sync_method: ipc` (CUDA IPC zero-copy on the same GPU); vLLM
-sleeps during each train phase, so rollouts get most of the GPU.
 
-### Disaggregated — two GPUs (trainer on GPU 0, vLLM on GPU 1)
+Accuracy rises from a 0% baseline to about 43% in 200 steps. This was measured on the 2×4090 DDP variant of
+this config. The single-GPU run sees half the batch per step.
+
+The config uses `weight_sync_method: ipc`. vLLM sleeps during each train phase, so rollouts get most of the
+GPU.
+
+### Disaggregated: two GPUs
+
+The trainer runs on GPU 0 and vLLM on GPU 1.
 
 ```bash
 python -m vivace.scripts.train \
@@ -90,9 +145,12 @@ python -m vivace.scripts.train \
     --num-steps 200 \
     --run-dir "runs/disagg_$(date +%Y%m%d_%H%M%S)"
 ```
-Qwen2.5-1.5B + LoRA. Uses `weight_sync_method: nccl` (direct GPU→GPU broadcast).
+
+This recipe trains Qwen2.5-1.5B with LoRA. It uses `weight_sync_method: nccl`, a direct GPU-to-GPU broadcast.
 
 ### Smoke test
+
+The smoke test is the colocated recipe cut to a few steps.
 
 ```bash
 python -m vivace.scripts.train \
@@ -101,31 +159,103 @@ python -m vivace.scripts.train \
     --run-dir "runs/smoke_$(date +%Y%m%d_%H%M%S)"
 ```
 
-`WANDB_MODE=disabled` if you want to skip wandb. See
-[docs/running_experiments.md](docs/running_experiments.md) for the full launch
-pattern, sync-method overrides, and comparison commands.
+Set `WANDB_MODE=disabled` if you want to skip wandb.
+[docs/running_experiments.md](docs/running_experiments.md) has the full launch pattern, the sync-method
+overrides and the comparison commands.
 
-## CISPO recipe (MiniMax-M1)
+## The two execution modes
 
-**CISPO + canonical IS clip + hybrid normalization**, after MiniMax-M1
-([arxiv:2506.13585](https://arxiv.org/abs/2506.13585)). Single seed; in the
-3-seed benchmark below CISPO lands within ~2-3pp of GSPO/DAPO/Dr.GRPO — a
-starting point, not a measured win.
+The mode decides how the trainer and vLLM share the GPUs, and with it the weight sync method.
+
+### Colocated
+
+The trainer and vLLM share GPUs and take turns through `vllm.sleep()` and `wake_up()`. This mode needs fewer
+GPUs and uses CUDA IPC for zero-copy weight sync on the same device.
+
+```
+GPU 0: [ trainer ] <-> [ vllm worker ]   (single-GPU)
+```
+
+Set the weight sync to `ipc` in colocated configs, as the shipped `gsm8k/` and `math/` ones do. The code
+default `nccl` is rejected at start-up for shared-GPU layouts, because NCCL cannot connect two ranks
+(processes of a distributed job) on one device. `disk` works for LoRA only and is a slower fallback.
+
+### Disaggregated
+
+The vLLM rollout workers run on dedicated GPUs and the trainer on others. The trainer pushes updated weights
+to vLLM over NCCL once per step, after all `optim_epochs` passes. A two-GPU set-up:
+
+```
+GPU 0: [ trainer        ] <--weight sync (NCCL)-- 
+GPU 1: [ vllm worker    ] --generations-->
+```
+
+The weight sync is `nccl`, the default. `disk` works for LoRA only and is a fallback in both modes.
+
+### Which config to start from
+
+The table names a starting config for your situation. Paths are relative to `vivace/configs/`.
+
+| where you are | use | what it runs |
+|---|---|---|
+| 1 GPU, debugging | `gsm8k/dapo_0.5b_colo.yaml` | colocated, IPC, 0.5B |
+| 2 GPUs, faster | `gsm8k/dapo_2x4090.yaml` | disaggregated, NCCL, 1.5B |
+| 2 GPUs, full fine-tuning | `gsm8k/grpo_0.5b_full.yaml` | disaggregated, NCCL, 0.5B without LoRA. It exercises the full-weight sync path but does not train yet: bf16 weights at lr 1e-6 round almost every update away. It needs fp32 master weights. |
+| MATH instead of GSM8K | `math/cispo_2x4090.yaml` | disaggregated, NCCL, 1.5B |
+
+## Benchmark results
+
+The benchmark ran five algorithms with 3 seeds each (7, 13, 42): Qwen2.5-1.5B base, LoRA r=16, 200 steps,
+2×4090 (`vivace/configs/experiments/v1_1.5b/`). The table gives greedy accuracy in percent on the full eval
+split, as mean ± sample standard deviation. The gsm8k column was trained on gsm8k, the math500 column on MATH.
+
+| algo | gsm8k | math500 |
+|---|---|---|
+| GSPO | 72.20 ± 0.39 | 54.73 ± 0.76 |
+| CISPO | 72.02 ± 1.25 | 54.87 ± 0.76 |
+| GRPO | 71.85 ± 0.46 | 40.87 ± 2.54 |
+| DAPO (ep=2) | 70.68 ± 1.14 | 52.20 ± 1.44 |
+| Dr.GRPO | 70.33 ± 0.83 | 54.07 ± 1.90 |
+
+![gsm8k, 5 algorithms × 3 seeds](docs/figures/v2_1.5b_gsm8k_5algo.png)
+![math500, 5 algorithms × 3 seeds](docs/figures/math_1.5b_math500_5algo.png)
+
+What the results say:
+
+- The RLOO-family algorithms (Dr.GRPO, GSPO, DAPO, CISPO) land within about 2-3 percentage points (pp) of each
+  other on both tasks. At this scale and budget the spread is recipe fit (learning rate, update count), not
+  algorithm.
+- GRPO matches the others on gsm8k but drops about 13 pp when training on MATH. GRPO z-scores each group (the
+  answers sampled for one prompt). A group whose only spread is about 1e-3 of format jitter therefore gets the
+  same unit-scale advantages as a genuine correct/incorrect split. On MATH most groups look like that, and
+  noise dominates the gradient. RLOO-style advantages keep the raw spread, so those groups contribute almost
+  nothing.
+- Math training transfers: +17 pp on math500 over gsm8k training, at a gsm8k cost of about 4 pp. That is worth
+  the roughly 2.7× longer rollouts if you can afford them.
+- Full tables, per-seed numbers, A/B comparisons and wall-clock breakdowns are in
+  [`docs/v1_results.md`](docs/v1_results.md).
+
+## The CISPO recipe
+
+The recipe is CISPO with the canonical IS clip (IS is importance sampling) and hybrid normalization, after
+MiniMax-M1 ([arxiv:2506.13585](https://arxiv.org/abs/2506.13585)). It ran with a single seed. In the 3-seed
+benchmark above, CISPO lands within about 2-3 pp of GSPO, DAPO and Dr.GRPO: a starting point, not a measured
+win.
+
+Each row of the table gives a config key, its value and the reason. M1 is the MiniMax-M1 paper, and ep is the
+number of optimization epochs.
 
 | key | value | rationale |
 |---|---|---|
-| `loss_type` | `cispo` | clipped IS weight × `policy_logp`, all token gradients preserved (M1 eq. 5) |
-| `cispo_use_token_mask` | `false` | the optional M1 eq. 7 PPO-style mask. Off by default; **either** the mask **or** hybrid normalization stabilizes ep≥2; both together adds no extra benefit |
-| `cispo_normalization` | `hybrid` | average of token-mean and sequence-mean reductions — defuses long-negative-sample length imbalance (M1 pattern-collapse section) |
-| `kl_coef` | `0.005` | math500 sweet spot; `kl=0` also viable per the M1 paper |
-| `adam_beta2` / `adam_eps` | `0.95` / `1e-15` | the M1 Adam tuning for fast-moving RL gradient statistics |
-| `optim_epochs` | `4` | per-rollout-batch reuse; `ep=2` works too, `ep≥8` collapses at fixed LR |
+| `loss_type` | `cispo` | The clipped IS weight × `policy_logp`, with all token gradients preserved (M1 eq. 5). |
+| `cispo_use_token_mask` | `false` | The optional PPO-style mask of M1 eq. 7, off by default. **Either** the mask **or** hybrid normalization stabilizes ep≥2. Both together add no extra benefit. |
+| `cispo_normalization` | `hybrid` | The average of the token-mean and sequence-mean reductions. It defuses the length imbalance from long samples with negative advantage (M1 pattern-collapse section). |
+| `kl_coef` | `0.005` | The math500 sweet spot. `kl=0` is also viable per the M1 paper. |
+| `adam_beta2` / `adam_eps` | `0.95` / `1e-15` | The M1 Adam tuning for fast-moving RL gradient statistics. |
+| `optim_epochs` | `4` | The number of passes over each rollout batch. `ep=2` works too. `ep≥8` collapses at fixed LR. |
 
-Scaling result with this recipe on Qwen2.5 / math env (200 steps, 4×H200 colo,
-single seed, May 2026). **Pending re-run:** these predate the 2026-06-09 math500
-verifier fix; the 3B row is being re-run under the v1 protocol on 2×4090 and 7B
-needs the cluster. Until then the 3-seed tables under *Benchmark results* are the
-release numbers.
+The next table shows how the recipe scales with model size, as accuracy in percent: Qwen2.5 on the math env,
+200 steps, 4×H200 colocated, single seed, May 2026.
 
 | model | gsm8k | math500 |
 |---|---|---|
@@ -133,12 +263,17 @@ release numbers.
 | 3B   | 83.4 | 45.2 |
 | 7B   | 91.4 | 50.8 (500-step) |
 
-See [`docs/IMPLEMENTATION_NOTES.md`](docs/IMPLEMENTATION_NOTES.md) for the
-canonical-vs-mask 2×2 ablation, the fp32-reduction fix, and why the default
-`kl_coef` moved from 0.01 to 0.02; [`docs/v1_results.md`](docs/v1_results.md) has
-the 3-seed tables.
+**A re-run is pending.** These numbers predate the math500 verifier fix of 2026-06-09. The 3B row is being
+re-run under the v1 protocol on 2×4090, and 7B needs the cluster. Until then the 3-seed tables under
+[Benchmark results](#benchmark-results) are the release numbers.
 
-## Layout
+[`docs/IMPLEMENTATION_NOTES.md`](docs/IMPLEMENTATION_NOTES.md) has the canonical-vs-mask 2×2 ablation, the
+fp32-reduction fix, and a note on the default `kl_coef` of 0.02.
+[`docs/v1_results.md`](docs/v1_results.md) has the 3-seed tables.
+
+## Repository layout
+
+The tree shows where each part of the code lives.
 
 ```
 vivace/                    # installable package
@@ -148,16 +283,20 @@ vivace/                    # installable package
 │   └── sft.py             # Optional SFT warmup (stub)
 ├── envs/                  # Benchmark wrappers behind a common Env interface
 │   ├── base.py            # Env ABC + Example
+│   ├── multiturn_base.py  # MultiTurnEnv, the interface for tool use (stub)
 │   ├── gsm8k.py           # GSM8K
 │   ├── math.py            # MATH (Hendrycks) and DeepMath-103K — train env
+│   ├── math_python.py     # MATH with a Python tool (stub)
 │   ├── math500.py         # MATH-500 — held-out 500-problem eval
 │   ├── aime.py            # AIME 2024 / 2025 / 2026
 │   ├── matharena.py       # HMMT, BRUMO, SMT, CMIMC 2025-26 and SmallMath — eval
-│   ├── math_prompt.py     # shared math prompt + answer-extraction utilities
+│   ├── math_prompt.py     # shared math prompt
+│   ├── revisions.py       # pinned dataset revisions
 │   └── __init__.py        # ENV_REGISTRY + make_env + register_env
 ├── rewards.py             # Rule-based reward functions
 ├── rollout/               # Rollout backends
 │   ├── hf_sampler.py      # HF generate (single-GPU dev)
+│   ├── multiturn.py       # rollout loop for tool use (stub)
 │   └── vllm_worker.py     # vLLM + weight sync (receive side)
 ├── train/
 │   └── trainer.py         # The orchestrator
@@ -166,6 +305,7 @@ vivace/                    # installable package
 ├── utils/
 │   ├── stats.py           # TrainingStats + plots
 │   ├── logging.py         # wandb wrapper, console logger
+│   ├── manifest.py        # run_manifest.json: config, commit, versions, seeds
 │   ├── perf.py            # Timer, throughput measurement
 │   ├── profiling.py       # torch.profiler → Chrome trace
 │   ├── weight_sync.py     # NCCL broadcast trainer → vLLM
@@ -175,75 +315,37 @@ vivace/                    # installable package
 ├── configs/               # YAML recipes; experiments/v1_1.5b/ = benchmark configs
 └── scripts/               # train (vivace-train), plot, bench_eval; sft/eval are stubs
 tests/                     # pytest unit tests + GPU scripts: weight sync, vLLM↔HF probe, run compare
+tools/                     # config generator, launch scripts, seed tables, plots, re-scoring
 docker/                    # cu13 devel image + push.sh
 docs/                      # v1_results, IMPLEMENTATION_NOTES, running_experiments, ...
 ```
 
-## Execution modes
+## How to add a loss variant
 
-### Colocated
-
-Trainer and vLLM share GPUs, time-multiplexed via `vllm.sleep()` / `wake_up()`.
-Fewer GPUs needed; uses CUDA IPC for zero-copy weight sync on the same device.
-
-```
-GPU 0: [ trainer ] <-> [ vllm worker ]   (single-GPU)
-```
-
-Weight sync: set `ipc` in colocated configs (the shipped `gsm8k/` and `math/` ones
-do). The code default `nccl` is rejected at init for shared-GPU layouts — NCCL
-can't connect two ranks on one device; `disk` (LoRA only) is a slower fallback.
-
-### Disaggregated
-
-Rollout and training on separate GPUs. Trainer pushes updated weights to vLLM
-over NCCL once per step, after all `optim_epochs` passes.
-
-Two-GPU setup:
-```
-GPU 0: [ trainer        ] <--weight sync (NCCL)-- 
-GPU 1: [ vllm worker    ] --generations-->
-```
-
-Weight sync: `nccl` (default). `disk` (LoRA only) works as a fallback in either topology.
-
-### Picking a config
-
-All paths relative to `vivace/configs/`.
-
-| where you are | use |
-|---|---|
-| 1 GPU, debugging | `gsm8k/dapo_0.5b_colo.yaml` (colocated, IPC, 0.5B) |
-| 2 GPUs, faster | `gsm8k/dapo_2x4090.yaml` (disaggregated, NCCL, 1.5B) |
-| 2 GPUs, full FT | `gsm8k/grpo_0.5b_full.yaml` (disaggregated, NCCL, 0.5B no-LoRA) — exercises the full-weight sync path, but does not train yet: bf16 weights at lr 1e-6 round almost every update away (needs fp32 master weights) |
-| MATH instead of GSM8K | `math/cispo_2x4090.yaml` (disaggregated, NCCL, 1.5B) |
-
-## Adding a new loss variant
+A new loss is one branch in one function:
 
 1. Open `vivace/algos/policy_gradient.py`.
-2. Add a new branch to the `if/elif` ladder in `compute_loss`. Most
-   variants are 5-15 lines.
-3. Add the new value to the `loss_type` enum comment in `RLConfig`
-   (`vivace/algos/types.py`).
+2. Add a new branch to the `if/elif` ladder in `compute_loss`. Most variants are 5-15 lines.
+3. Add the new value to the comment that lists the `loss_type` values in `RLConfig` and to the set of accepted
+   names in `validate_rl_config` (both in `vivace/algos/types.py`).
 4. Optionally add a YAML preset under `vivace/configs/`.
 
-That's it. No registry, no plugin file, no new files. Variants
-compose with any `adv_type` automatically — `loss_type=gspo +
-adv_type=rloo` gives you GSPO with leave-one-out advantages without
-writing anything new.
+That is all: no registry, no plugin file, no new files. Variants compose with any `adv_type` automatically.
+For example, `loss_type` gspo with `adv_type` rloo gives GSPO with leave-one-out advantages without writing
+anything new.
 
-## Adding a new benchmark
+## How to add a benchmark
 
-In-tree (most common — you're hacking on vivace):
+The most common way is inside the repo, when you are hacking on vivace:
 
-1. Create `vivace/envs/my_bench.py` subclassing `Env` from `vivace/envs/base.py`.
-2. Implement `load_split()`, `format_prompt()`, `reward_fn`; override `is_correct()`
-   unless answers are plain numbers.
+1. Create `vivace/envs/my_bench.py` with a subclass of `Env` from `vivace/envs/base.py`.
+2. Implement `load_split()`, `format_prompt()` and `reward_fn`. Override `is_correct()` unless the answers are
+   plain numbers.
 3. Add a row to `ENV_REGISTRY` in `vivace/envs/__init__.py`.
 4. Point a config at it.
 
-Out-of-tree (you've `pip install -e .`'d vivace and want to add an env from
-your own package — e.g. wrapping OpenEnv or a private benchmark):
+The other way is from your own package, when you have installed vivace with `pip install -e .`. Your env can
+for example wrap OpenEnv or a private benchmark:
 
 ```python
 from vivace.envs import register_env, Env
@@ -258,9 +360,11 @@ register_env("my_env", MyEnv)
 # then launch training with env_name: my_env in your yaml
 ```
 
-The reward function and the verifier are the contract. Everything else is up to you.
+The reward function and the verifier (`is_correct()`) are the contract. Everything else is up to you.
 
-## Testing
+## Tests
+
+The comment above each command says what it tests.
 
 ```bash
 # Low-level NCCL broadcast smoke
@@ -279,53 +383,23 @@ python -m tests.compare_sync_perf  --runs runs/<a> runs/<b> runs/<c> \
                                    --labels A B C --out runs/cmp.png
 ```
 
-See [`docs/weight_sync_approaches.md`](docs/weight_sync_approaches.md) for
-the design rationale and failure-mode diagnostics.
+[`docs/weight_sync_approaches.md`](docs/weight_sync_approaches.md) has the design rationale and the
+failure-mode diagnostics.
 
-## Benchmark results
+## Where to read on
 
-Five algorithms, 3 seeds {7, 13, 42}: Qwen2.5-1.5B base, LoRA r=16, 200 steps,
-2×4090 (`configs/experiments/v1_1.5b/`). Greedy accuracy on the full eval split,
-mean ± sample std. gsm8k column trained on gsm8k; math500 column trained on MATH.
+The docs folder has one file per topic:
 
-| algo | gsm8k | math500 |
-|---|---|---|
-| GSPO | 72.20 ± 0.39 | 54.73 ± 0.76 |
-| CISPO | 72.02 ± 1.25 | 54.87 ± 0.76 |
-| GRPO | 71.85 ± 0.46 | 40.87 ± 2.54 |
-| DAPO (ep=2) | 70.68 ± 1.14 | 52.20 ± 1.44 |
-| Dr.GRPO | 70.33 ± 0.83 | 54.07 ± 1.90 |
-
-![gsm8k, 5 algorithms × 3 seeds](docs/figures/v2_1.5b_gsm8k_5algo.png)
-![math500, 5 algorithms × 3 seeds](docs/figures/math_1.5b_math500_5algo.png)
-
-- The RLOO-family algorithms (Dr.GRPO / GSPO / DAPO / CISPO) land within
-  ~2-3pp of each other on both tasks — at this scale and budget the spread
-  is recipe fit (LR, update count), not algorithm.
-- GRPO matches the others on gsm8k but drops ~13pp when training on MATH. GRPO
-  z-scores each group, so a group whose only spread is ~1e-3 of format jitter
-  gets the same unit-scale advantages as a genuine correct/incorrect split; on
-  MATH most groups look like that and noise dominates the gradient. RLOO-style
-  advantages keep the raw spread, so those groups contribute almost nothing.
-- Math training transfers: +17pp on math500 over gsm8k-training, at a ~4pp
-  gsm8k cost — worth the ~2.7× longer rollouts if you can afford them.
-- Full tables, per-seed numbers, A/Bs, and wall-clock breakdowns in
-  [docs/v1_results.md](docs/v1_results.md).
-
-## Roadmap
-
-- [x] Composable PG zoo: GRPO / DAPO / GSPO / RLOO / Dr.GRPO / CISPO (with MiniMax-M1 mask)
-- [x] GSM8K env + reward functions
-- [x] Single-GPU training with HF sampler
-- [x] vLLM rollout backend with LoRA hot-swap (disk + NCCL + CUDA IPC paths)
-- [x] Disaggregated mode (separate rollout + trainer GPUs)
-- [x] DDP across multiple trainer GPUs (colocated and disaggregated)
-- [x] MATH (Hendrycks train) + MATH-500 + AIME 2024/2025/2026 envs
-- [x] Multi-eval-env trainer (train on one env, eval on many per step)
-- [ ] FSDP for large models
-- [ ] DeepMath-103K + Omni-MATH envs
-- [ ] Optional SFT warmup path
-- [ ] Agentic tasks: tool-use rollout hooks (calculator, Python, search)
-- [ ] RL with self-distillation
-- [ ] VLM support (vision-language model training)
-- [ ] Speedrun configs + leaderboard
+- [docs/running_experiments.md](docs/running_experiments.md): launching runs, wandb logging, comparing runs
+- [docs/architecture.md](docs/architecture.md): how the trainer and vLLM processes are started, and how other
+  RL frameworks do it
+- [docs/training_theory.md](docs/training_theory.md): the reasons behind choices in the trainer
+- [docs/weight_sync_approaches.md](docs/weight_sync_approaches.md): weight sync here and in other frameworks
+- [docs/vllm_integration_guide.md](docs/vllm_integration_guide.md): how vLLM output becomes the trainer's
+  token tensors
+- [docs/profiling.md](docs/profiling.md): profiling training steps
+- [docs/v1_results.md](docs/v1_results.md): the full benchmark results
+- [docs/IMPLEMENTATION_NOTES.md](docs/IMPLEMENTATION_NOTES.md): what is built, what is a stub, notes from
+  experiments
+- [docs/cluster_support.md](docs/cluster_support.md) and
+  [docs/runpod_quickstart.md](docs/runpod_quickstart.md): running on rented multi-GPU nodes

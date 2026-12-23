@@ -108,7 +108,6 @@ class RLConfig:
     # --- Adaptive sampling (DAPO-style) ---
     # Default ON since the 0.5B/gsm8k pilots showed it's strictly helpful for
     # every RLOO-family algorithm (and required for GRPO to learn at all).
-    # See docs/pilot_findings.md for the cross-algo evidence.
     adaptive_sampling: bool = True
     oversample_factor: float = 2.0
     reward_threshold: float = 1.8  # unread

@@ -1,49 +1,56 @@
-# Training theory: the WHY behind vivace's choices
+# Training theory: the reasons behind vivace's choices
 
-Minimal docstrings in the code state *what* a function does. This doc
-collects *why* — the theory, gotchas, and references that used to live in
-module docstrings. Read before making non-obvious changes to `Trainer`,
-`VLLMRolloutWorker`, or `weight_sync`.
+The docstrings in the code say what a function does. This doc says why: it collects the theory, the pitfalls
+and the references behind choices in the trainer. Read it before you make a change that is not obvious to
+`Trainer`, `VLLMRolloutWorker` or `weight_sync`.
 
 ## Contents
-1. [Wrap order: LoRA + DDP](#wrap-order-lora--ddp)
-2. [Reference model handling](#reference-model-handling)
-3. [Tokenizer gotchas](#tokenizer-gotchas)
-4. [Colocated memory budget](#colocated-memory-budget)
-5. [vLLM construction gotchas](#vllm-construction-gotchas)
-6. [LoRA hot-swap via disk](#lora-hot-swap-via-disk)
-7. [KV cache sleep/wake in colocated mode](#kv-cache-sleepwake-in-colocated-mode)
-8. [torch.distributed primer](#torchdistributed-primer)
-9. [DDP vs FSDP](#ddp-vs-fsdp)
-10. [References](#references)
+
+- [Why LoRA is wrapped before DDP](#why-lora-is-wrapped-before-ddp)
+- [How the reference model is handled](#how-the-reference-model-is-handled)
+- [Tokenizer settings that must be right](#tokenizer-settings-that-must-be-right)
+- [The memory budget in colocated mode](#the-memory-budget-in-colocated-mode)
+- [Pitfalls when constructing vLLM](#pitfalls-when-constructing-vllm)
+- [LoRA hot-swap through disk](#lora-hot-swap-through-disk)
+- [Why vLLM sleeps and wakes in colocated mode](#why-vllm-sleeps-and-wakes-in-colocated-mode)
+- [A primer on torch.distributed](#a-primer-on-torchdistributed)
+- [DDP or FSDP](#ddp-or-fsdp)
+- [References](#references)
 
 ---
 
-## Wrap order: LoRA + DDP
+## Why LoRA is wrapped before DDP
 
-`Trainer.__init__` builds the model in this order:
+LoRA (through peft) adds small trainable adapters to the frozen model. DDP trains one model copy per GPU
+(see [DDP or FSDP](#ddp-or-fsdp)). `Trainer.__init__` builds the model in this order:
 
-1. Load base model (HF, bf16, `low_cpu_mem_usage=True`), `.to(device)`
-2. `peft.get_peft_model(base, lora_cfg)` — LoRA wrap
-3. `gradient_checkpointing_enable(use_reentrant=False)` if enabled
-4. `DDP(model, device_ids=[self.device.index])` — DDP wrap
+1. Load the base model (HF, bf16, `low_cpu_mem_usage=True`) and move it to its GPU with `.to(device)`.
+2. Wrap it in LoRA: `peft.get_peft_model(base, lora_cfg)`.
+3. Call `gradient_checkpointing_enable(use_reentrant=False)`, if enabled.
+4. Wrap it in DDP: `DDP(model, device_ids=[self.device.index])`.
 
-peft before DDP so DDP registers the LoRA params for gradient sync; on-device
-before DDP because DDP reads device info at wrap time. `device_ids` is the
-model's device, not `local_rank` (`trainer_gpus=[2,3]` under no outer mask).
+The order matters for two reasons:
 
-For full FT (no LoRA): skip step 2.
+- **LoRA comes before DDP.** DDP synchronises the gradients of the parameters it sees when it wraps the model.
+  The LoRA parameters must already exist at that moment.
+- **The model is moved to its GPU before DDP.** DDP reads the device when it wraps the model.
 
-## Reference model handling
+`device_ids` must be the GPU the model is on, not `local_rank`. The two differ when the trainer's GPUs are
+not the first ones of the machine, for example with `trainer_gpus=[2,3]` and no outer `CUDA_VISIBLE_DEVICES`
+mask.
 
-RL uses a reference model for the KL penalty. Two strategies:
+For full fine-tuning (no LoRA), skip step 2.
 
-**With LoRA** (preferred): there is no separate ref model. `rollout_phase`
-wraps the ref `compute_token_logprobs` call in
-`with self._inner_model.disable_adapter():` to forward through the base
-weights. Zero extra VRAM. Skipped entirely when `kl_coef == 0`.
+## How the reference model is handled
 
-**Without LoRA**: need a frozen deepcopy.
+RL uses a reference model for the KL penalty, which keeps the policy close to the model it started from.
+There are two strategies.
+
+**With LoRA (preferred).** There is no separate reference model. `rollout_phase` wraps the reference call to
+`compute_token_logprobs` in `with self._inner_model.disable_adapter():`, so the forward pass goes through the
+base weights. This costs no extra VRAM, and it is skipped entirely when `kl_coef == 0`.
+
+**Without LoRA.** The trainer needs a frozen deep copy of the model:
 
 ```python
 ref_model = copy.deepcopy(base_model)
@@ -52,55 +59,69 @@ for p in ref_model.parameters():
     p.requires_grad_(False)
 ```
 
-~2× model VRAM. Fine for ≤1.5B models; painful for 7B+.
+The copy takes about 2× the VRAM of the model. That is fine for models up to 1.5B and painful for 7B and
+larger.
 
-## Tokenizer gotchas
+## Tokenizer settings that must be right
 
-- `padding_side="left"` — required for generation (right-padding shifts the
-  generated tokens to weird positions).
-- `pad_token = eos_token` — HF default has no pad token for some models;
-  generation errors if unset.
-- Set both BEFORE any `generate` call. Forgetting these is the most common
-  generation bug.
-- `model.config.use_cache = False` during training, or gradient checkpointing
-  complains.
+Three settings must be in place, or generation and training break:
 
-## Colocated memory budget
+- **`padding_side="left"`.** Generation requires it. Right-padding shifts the generated tokens to wrong
+  positions.
+- **`pad_token = eos_token`.** Some models have no pad token in their HF default, and generation raises an
+  error when it is unset.
+- **`model.config.use_cache = False` during training.** Otherwise gradient checkpointing complains.
 
-Colocated mode time-shares the card: vLLM is built with
-`enable_sleep_mode=True` (without it `sleep()` frees zero bytes), level-1
-sleeps right after generate and wakes before sync. The trainer gets the whole
-card during train; what binds is the awake phase, when trainer weights + LoRA
-+ Adam state sit next to vLLM's `gpu_memory_utilization`.
+Set the first two before any `generate` call. Forgetting them is the most common generation bug.
 
-Shipped values: 0.7 for 0.5B colo; 0.65 for 1.5B DDP-colo on 2×4090 (0.7
-OOMs in `merge_adapter` once the desktop eats 2.4 GB); 0.5 for 3B DDP-colo
-(5.8 GB of weights in both trainer and vLLM during sync); 0.8 for every
-disaggregated yaml. Never set `expandable_segments` in colocated mode — it
-breaks sleep mode's CUDA memory pools (PyTorch #147851). 1.5B MATH on 24 GB
-also needs `gradient_checkpointing: true`.
+## The memory budget in colocated mode
 
-## vLLM construction gotchas
+In colocated mode the trainer and vLLM share one GPU in turns. In disaggregated mode each has its own. This
+section says what limits memory in colocated mode and which values the shipped configs use.
 
-- `enforce_eager` defaults to False (CUDA graphs on): level-1 sleep and
-  in-place IPC/NCCL sync keep virtual addresses stable, so graphs survive
-  both.
-- Match dtypes exactly across trainer and vLLM (bf16 default). Mixed dtype
-  makes in-place weight copy fail mid-broadcast.
-- vLLM spawns an `EngineCore` subprocess that inherits `CUDA_VISIBLE_DEVICES`
-  at spawn time; `torch.cuda.set_device()` does NOT propagate. The worker
-  sets the env var (physical ids) around `LLM()` and pops torchrun's
-  `RANK/LOCAL_RANK/WORLD_SIZE/MASTER_*` for the same window — EngineCore
-  otherwise tries torchrun's TCPStore.
-- `enable_lora=True` only on the disk-sync path: NCCL/IPC ship merged base
-  weights, and `enable_lora` re-parents vLLM's linears under
-  `.base_layer.weight`, breaking the broadcast-spec name matching.
-- `logprobs_mode="processed_logprobs"`: v1's default `raw_logprobs` ignores
-  temperature; `compute_token_logprobs` uses `logits/T`.
+vLLM is built with `enable_sleep_mode=True`, because without it `sleep()` frees zero bytes. It goes into
+level-1 sleep right after generation and wakes before the weight sync (the copy of the trainer's new weights
+into vLLM). The trainer therefore has the whole card while it trains. What binds is the awake phase, when the
+trainer's weights, LoRA and Adam state sit next to vLLM's `gpu_memory_utilization`.
 
-## LoRA hot-swap via disk
+The shipped values of `gpu_memory_utilization` are:
 
-Minimal sync path (`weight_sync_method: disk`), LoRA only:
+- 0.7 for 0.5B colocated.
+- 0.65 for 1.5B colocated with DDP on 2×4090. At 0.7 the run went out of memory in the weight sync once the
+  desktop took 2.4 GB.
+- 0.42 for 3B colocated with DDP. While vLLM is awake, 5.8 GB of weights sit in both the trainer and vLLM. At
+  0.5 the run went out of memory at `wake_up` on the GPU that also held the desktop.
+- 0.8 for every disaggregated yaml.
+
+Two more rules apply:
+
+- Never set `expandable_segments` in colocated mode. It breaks the CUDA memory pools of sleep mode (PyTorch
+  #147851).
+- 1.5B on MATH with 24 GB also needs `gradient_checkpointing: true`.
+
+## Pitfalls when constructing vLLM
+
+The worker builds the vLLM engine with these settings, for these reasons:
+
+- **CUDA graphs stay on.** `enforce_eager` defaults to False. Level-1 sleep and the in-place IPC or NCCL sync
+  keep virtual addresses stable, so the graphs survive both.
+- **Dtypes match exactly across trainer and vLLM** (bf16 by default). A mixed dtype makes the in-place weight
+  copy fail in mid-broadcast.
+- **The engine's GPU is set through `CUDA_VISIBLE_DEVICES`.** vLLM starts an `EngineCore` subprocess that
+  inherits this variable when it is spawned. `torch.cuda.set_device()` does not propagate to it. The worker
+  therefore sets the variable (physical ids) around `LLM()`.
+- **torchrun's variables are hidden for the same window.** The worker pops
+  `RANK/LOCAL_RANK/WORLD_SIZE/MASTER_*`, because the EngineCore otherwise tries torchrun's TCPStore.
+- **`enable_lora=True` only on the disk-sync path.** NCCL and IPC ship merged base weights (base plus LoRA
+  update). `enable_lora` re-parents vLLM's linear weights under `.base_layer.weight`, which breaks the name
+  matching of the broadcast spec.
+- **`logprobs_mode="processed_logprobs"`.** The vLLM v1 default, `raw_logprobs`, ignores temperature, while
+  `compute_token_logprobs` uses `logits/T`.
+
+## LoRA hot-swap through disk
+
+This is the minimal sync path, `weight_sync_method: disk`, for LoRA only. The trainer saves the adapter, and
+the worker makes vLLM load it:
 
 ```python
 # trainer (rank 0, then barrier); adapter_path defaults to /dev/shm
@@ -110,36 +131,37 @@ self._lora_counter += 1
 self._current_lora = LoRARequest(f"adapter-{n}", lora_int_id=n, lora_path=adapter_path)
 ```
 
-Key gotcha: vLLM caches adapters by `lora_int_id`. You MUST increment on each
-sync, or vLLM silently serves the stale adapter and training looks broken for
-no reason.
+vLLM caches adapters by `lora_int_id`. The id must be incremented on every sync. Otherwise vLLM silently
+serves the stale adapter, and training looks broken for no reason.
 
-Works always; slow (~300-500 ms/sync). Graduate to IPC / NCCL when perf
-matters.
+This path always works but is slow, about 300-500 ms per sync. Move to IPC or NCCL when performance matters.
 
-## KV cache sleep/wake in colocated mode
+## Why vLLM sleeps and wakes in colocated mode
 
-vLLM's KV cache is the biggest VRAM consumer during rollout. `rollout_phase`
-sleeps vLLM right after `generate` — the reward / advantage / logprob
-recompute that follows is trainer-side and needs the memory:
+vLLM's KV cache (the stored attention keys and values of the sequences it generates) is the biggest VRAM
+consumer during a rollout. `rollout_phase` therefore puts vLLM to sleep right after `generate`. The work that
+follows (rewards, advantages, recomputing log-probabilities) is on the trainer side and needs the memory:
 
 ```python
 gc.collect(); torch.cuda.empty_cache()   # stable baseline for vLLM's freed_bytes >= 0 check
 self.llm.sleep(level=1)                  # weights → CPU, KV discarded; needs enable_sleep_mode=True
 ```
 
-`wake_up()` runs after `train_phase` and BEFORE `sync_weights()`: a sync into
-a sleeping engine writes to unmapped pages and crashes the worker.
+`wake_up()` runs after `train_phase` and before `sync_weights()`. The order matters: a sync into a sleeping
+engine writes to unmapped pages and crashes the worker.
 
-## torch.distributed primer
+## A primer on torch.distributed
+
+This section explains the parts of `torch.distributed` that the trainer relies on.
 
 PyTorch's distributed package uses one of three backends:
 
-- **NCCL** — NVIDIA's collective comms. GPU-to-GPU. Fast. Default for training.
-- **GLOO** — CPU fallback. Works without CUDA. Slow.
-- **MPI** — rarely used in PyTorch land.
+- **NCCL** is NVIDIA's library for collective communication from GPU to GPU. It is fast and is the default for
+  training.
+- **GLOO** is the CPU fallback. It works without CUDA and is slow.
+- **MPI** is rarely used with PyTorch.
 
-Every process needs four env vars:
+Every process needs four environment variables. The table gives each variable and its meaning.
 
 | Var | Meaning |
 |---|---|
@@ -148,40 +170,34 @@ Every process needs four env vars:
 | `WORLD_SIZE` | total processes across all nodes |
 | `MASTER_ADDR` + `MASTER_PORT` | rendezvous TCP/file store |
 
-`torchrun --nproc_per_node=N` sets all four. For SLURM, read from
-`SLURM_PROCID`, `SLURM_LOCALID`, etc. and export as env vars.
+`torchrun --nproc_per_node=N` sets all four. Under SLURM, read them from `SLURM_PROCID`, `SLURM_LOCALID` and
+so on, and export them as environment variables.
 
-`dist.init_process_group(backend="nccl")` opens NCCL communicators between
-all ranks in the WORLD. After this call, `dist.broadcast`, `dist.all_reduce`,
-`dist.barrier` start working. Each NCCL communicator costs ~hundreds of MB
-of GPU memory per device — don't sprinkle subgroups for no reason.
+`dist.init_process_group(backend="nccl")` opens NCCL communicators between all ranks in the world. After this
+call `dist.broadcast`, `dist.all_reduce` and `dist.barrier` work. Each NCCL communicator costs some hundreds
+of MB of GPU memory per device, so do not create subgroups without a reason.
 
-**Weight sync uses a separate `StatelessProcessGroup`** (Pattern A), not the
-default `torch.distributed` group. See `weight_sync_approaches.md` for why.
+Weight sync does not use the default `torch.distributed` group. It uses a separate `StatelessProcessGroup`
+(Pattern A). [`weight_sync_approaches.md`](weight_sync_approaches.md) explains why.
 
-## DDP vs FSDP
+## DDP or FSDP
 
-**DDP (DistributedDataParallel)**: every rank keeps a full model copy.
-During backward, autograd hooks all-reduce gradients across ranks. By the
-time backward returns, all ranks have the same (averaged) gradients. Cost:
-N NCCL all-reduces per backward pass (bucketed for efficiency).
+Both train one model on several GPUs. They differ in where the parameters live.
 
-Use DDP when: model + optimizer state fits on one GPU, you want max
-throughput per step.
+**DDP (DistributedDataParallel).** Every rank keeps a full copy of the model. During the backward pass,
+autograd hooks all-reduce the gradients across ranks. When the backward pass returns, all ranks have the same,
+averaged gradients. The cost is N NCCL all-reduces per backward pass, bucketed for efficiency. Use DDP when
+the model and the optimizer state fit on one GPU and you want the highest throughput per step.
 
-**FSDP (FullyShardedDataParallel)**: shards the model itself across ranks.
-Each rank holds 1/N of parameters and gathers the full param only when
-needed for forward/backward. Cost: extra all-gather per layer.
+**FSDP (FullyShardedDataParallel).** The model itself is sharded across ranks. Each rank holds 1/N of the
+parameters and gathers a full parameter only when the forward or backward pass needs it. The cost is an extra
+all-gather per layer. Use FSDP when the model and the optimizer state exceed one GPU, typically from 7B up.
 
-Use FSDP when: model + optimizer state exceeds one GPU (7B+ typically).
+vivace targets DDP first, because Qwen2.5 0.5B–1.5B fit easily, and graduates to FSDP for 7B and larger.
 
-vivace targets DDP first (Qwen2.5 0.5B–1.5B fit easily) and graduates to
-FSDP for 7B+.
+### What FSDP changes for weight sync
 
-### FSDP twist for weight sync
-
-If you broadcast to vLLM from an FSDP trainer, the params are sharded. Must
-gather first:
+An FSDP trainer holds sharded parameters. Before it broadcasts them to vLLM, it must gather them:
 
 ```python
 with FSDP.summon_full_params(model, writeback=False):
@@ -189,18 +205,20 @@ with FSDP.summon_full_params(model, writeback=False):
     sender_broadcast_loop(...)
 ```
 
-Not needed for DDP (each rank has the full param).
+DDP does not need this, because each rank has the full parameters.
 
 ## References
 
 - [PyTorch distributed](https://pytorch.org/docs/stable/distributed.html)
 - [PyTorch DDP tutorial](https://pytorch.org/tutorials/intermediate/ddp_tutorial.html)
 - [vLLM docs](https://docs.vllm.ai/en/latest/)
-- [OpenRLHF](https://github.com/OpenRLHF/OpenRLHF) — Ray-actor RLHF,
-  reference for weight sync and scheduler
-- [verl](https://github.com/volcengine/verl) — HybridEngine, sophisticated
-  resharding between training and generation layouts
-- [slime](https://github.com/THUDM/slime) — THUDM / Z.ai (GLM post-training),
-  clean trainer + SGLang separation over HTTP
-- [TRL vLLM integration](https://huggingface.co/docs/trl/main/en/vllm_integration) — HuggingFace's client/server-mode pattern
-- [vLLM RFC #31848: Native weight syncing APIs](https://github.com/vllm-project/vllm/issues/31848) — future stable API
+- [OpenRLHF](https://github.com/OpenRLHF/OpenRLHF): Ray-actor RLHF, a reference for weight sync and the
+  scheduler
+- [verl](https://github.com/volcengine/verl): HybridEngine, with sophisticated resharding between the training
+  and generation layouts
+- [slime](https://github.com/THUDM/slime): by THUDM / Z.ai (GLM post-training), a clean separation of trainer
+  and SGLang over HTTP
+- [TRL vLLM integration](https://huggingface.co/docs/trl/main/en/vllm_integration): HuggingFace's
+  client/server-mode pattern
+- [vLLM RFC #31848: Native weight syncing APIs](https://github.com/vllm-project/vllm/issues/31848): the future
+  stable API
