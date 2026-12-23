@@ -182,6 +182,15 @@ def test_evaluation_sets_refuse_to_be_trained_on(name):
         make_env(name).load_split("train")
 
 
+@pytest.mark.parametrize("name, option", [
+    ("math500", "n_train"), ("aime26", "n_train"), ("math", "n_eval"),
+])
+def test_a_number_of_problems_for_a_split_that_the_set_does_not_have_is_refused(name, option):
+    """`n_train: 50` for math500, in place of n_eval, would score all 500 problems."""
+    with pytest.raises(ValueError, match=f"{name} has no .*{option} would do nothing"):
+        make_env(name, **{option: 50})
+
+
 def test_a_corpus_that_does_not_fit_is_refused_before_anything_loads():
     """`--env gsm8k` with such a recipe would train on MATH and call it gsm8k."""
     with pytest.raises(ValueError, match="corpus.*`math`.*'gsm8k'"):
