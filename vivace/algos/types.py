@@ -115,12 +115,18 @@ class RLConfig:
 
     # --- Memory / numerics ---
     # Chunk entropy along the time axis in `compute_token_logprobs` to bound
-    # the [B, T, V] temporaries to ~C/T of full size. 0 = single-shot.
+    # the [B, T, V] temporaries to ~C/T of full size. 0 = single-shot. Without
+    # padding, B is 1 and T counts all response tokens of the pass.
     entropy_chunk_size: int = 64
     # True keeps entropy in the autograd graph (needed for entropy-bonus
     # loss variants). False uses a no_grad pre-alloc path for extra memory
     # savings — backprop through entropy then silently yields zero gradients.
     entropy_grad: bool = False
+    # True lays the real tokens of a training pass one after the other in one row, so the model
+    # computes no padding (`lay_in_one_row`). The update is the same up to rounding. This is done
+    # only for Qwen2.5 and Qwen3 with flash-attention. Every other model keeps the padding, and the
+    # start of a run says so. False always keeps the padding, for a comparison.
+    train_without_padding: bool = True
 
     # --- Logging (unread; trainer mirrors its own log_interval here) ---
     log_interval: int = 10

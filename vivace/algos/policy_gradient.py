@@ -46,6 +46,7 @@ from torch.profiler import record_function
 
 from vivace.algos.types import RLConfig
 from vivace.utils.distributed import get_world_size
+from vivace.utils.weight_sync import unwrap_model
 
 
 def build_response_mask(
@@ -149,6 +150,71 @@ def compute_advantages(rewards: torch.Tensor, cfg: RLConfig) -> torch.Tensor:
 # =============================================================================
 # 2. TOKEN LOG-PROBS — forward pass, masking, optional entropy
 # =============================================================================
+# Model types that can take several responses in one row. Their tokens see each other only in
+# attention, and flash-attention can be told where a response ends. Qwen3.5 does not qualify: its
+# linear-attention layers also carry a recurrent state from token to token, and they mix
+# neighbouring tokens in a convolution. Both can run across that end. The log-probs would be wrong,
+# without an error.
+ONE_ROW_MODELS = ("qwen2", "qwen3")      # Qwen2.5 has the type "qwen2"
+
+
+def takes_one_row(model, wanted: bool = True) -> tuple[bool, str]:
+    """Does a pass go through `model` in one row without padding? Returns the answer and the reason.
+
+    `wanted` is the setting `train_without_padding`. `model` may be wrapped by LoRA, DDP and
+    torch.compile.
+    """
+    config = getattr(unwrap_model(model), "config", None)
+    model_type = getattr(config, "model_type", None)
+    attention = getattr(config, "_attn_implementation", None)
+    if not wanted:
+        return False, "train_without_padding is off"
+    if model_type not in ONE_ROW_MODELS:
+        return False, f"model type {model_type} is not one of {', '.join(ONE_ROW_MODELS)}"
+    if attention != "flash_attention_2":
+        return False, f"attention is {attention}, not flash_attention_2"
+    return True, f"{model_type} with flash_attention_2"
+
+
+def lay_in_one_row(
+    full_ids: torch.Tensor,
+    real: torch.Tensor,
+    position_ids: torch.Tensor,
+    scored: torch.Tensor,
+) -> dict:
+    """Lay the real tokens of all rows one after the other in one row.
+
+        with padding       in one row
+        . a a A A A        tokens      a a A A A b b b B
+        b b b B . .        positions   0 1 2 3 4 0 1 2 3
+                           boundaries  0         5       9
+                           predicts      ^ ^ ^       ^
+
+    a, b: prompt tokens. A, B: response tokens. Dots: padding.
+
+    positions:  they start again at every prompt.
+    boundaries: where each prompt starts, and where the last response ends. flash-attention gets
+                them, so that a token sees only its own prompt and its own response.
+    longest:    the length of the longest prompt with its response. flash-attention computes no
+                further than this. With a smaller number the end of a long response would be wrong,
+                without an error.
+    predicts:   the places whose next token is a response token. The output head runs only there.
+
+    Args:
+        full_ids, position_ids: [B, S].
+        real: [B, S], True at every token that is not padding.
+        scored: [B, S-1], True at every target that is a response token.
+    """
+    lengths = real.sum(dim=1)
+    return {
+        "tokens": full_ids[real][None],                                 # (1, N), N real tokens
+        "positions": position_ids[real][None],                          # (1, N)
+        "boundaries": F.pad(lengths.cumsum(0), (1, 0)).int(),           # (B+1)
+        "longest": int(lengths.max()),
+        "predicts": F.pad(scored, (0, 1))[real].nonzero().squeeze(1),   # (R), R response tokens
+    }
+
+
 def compute_token_logprobs(
     model,
     full_ids: torch.Tensor,
@@ -161,6 +227,7 @@ def compute_token_logprobs(
     stop_token_id: int | None = None,
     padding_side: str = "left",
     response_lengths: torch.Tensor | None = None,
+    train_without_padding: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """Forward pass + per-token log-prob extraction + response mask.
 
@@ -177,7 +244,8 @@ def compute_token_logprobs(
         entropy_chunk_size: when > 0 and < T, compute entropy in slices of
                        this many time steps to bound the `[B, chunk, V]` exp()
                        temporaries; 0 = single-shot. 64 is the sweet spot at
-                       Qwen2.5 vocab (`RLConfig.entropy_chunk_size`).
+                       Qwen2.5 vocab (`RLConfig.entropy_chunk_size`). In one
+                       row, B is 1 and T counts all response tokens of the pass.
         entropy_grad: True (default) keeps the chunked entropy in the autograd
                        graph via `torch.cat` — needed when entropy enters the
                        loss. False writes a no_grad pre-allocated buffer: frees
@@ -197,6 +265,12 @@ def compute_token_logprobs(
                        the trainer always passes it. Builds the response mask
                        exactly; without it the stop-token fallback off-by-ones
                        on max-tokens truncation when pad_id == eos_id.
+        train_without_padding: send the pass through the model in one row
+                       (`lay_in_one_row`), if the model can take it
+                       (`takes_one_row`) and `response_lengths` is given. The
+                       boundaries of the responses then take the place of the
+                       attention mask. The results are the same up to rounding
+                       and come back as [B, S-1], with 0 outside the responses.
 
     THEORY
     ------
@@ -287,8 +361,25 @@ def compute_token_logprobs(
     position_ids = attention_mask.long().cumsum(-1) - 1
     position_ids.masked_fill_(attention_mask == 0, 0)
 
-    logits = model(full_ids, attention_mask=attention_mask, position_ids=position_ids).logits[:, :-1, :] / temperature  # (B, S-1, V)
     targets = full_ids[:, 1:]  # (B, S-1)
+    wanted = train_without_padding and response_lengths is not None
+    one_row, _ = takes_one_row(model, wanted)
+    if one_row:
+        # Below, (B, S-1) becomes (1, R): the R response tokens of the pass, row after row.
+        # `scored` holds the same places as `mask`, which is built after the forward pass.
+        scored = build_response_mask(prompt_len, S, response_lengths.to(device)).bool()
+        row = lay_in_one_row(full_ids, attention_mask.bool(), position_ids, scored)
+        logits = model(
+            row["tokens"], position_ids=row["positions"], logits_to_keep=row["predicts"],
+            # One tensor for both: torch.compile fails on two equal ones (torch 2.13, bf16).
+            cu_seq_lens_q=row["boundaries"], cu_seq_lens_k=row["boundaries"],
+            max_length_q=row["longest"], max_length_k=row["longest"],
+        ).logits / temperature  # (1, R, V)
+        targets = targets[scored][None]  # (1, R)
+    else:
+        logits = model(
+            full_ids, attention_mask=attention_mask, position_ids=position_ids,
+        ).logits[:, :-1, :] / temperature  # (B, S-1, V)
 
     log_probs = F.log_softmax(logits, dim=-1)  # (B, S-1, V)
     token_log_prob = log_probs.gather(-1, targets.unsqueeze(-1)).squeeze(-1) # (B, S-1)
@@ -350,6 +441,13 @@ def compute_token_logprobs(
                         )
                 else:
                     entropy = -(log_probs.exp() * log_probs).sum(dim=-1).float()
+
+    if one_row:
+        # Back to (B, S-1): the i-th value goes to the i-th response token.
+        zeros = torch.zeros_like(mask)
+        token_log_prob = zeros.to(token_log_prob.dtype).masked_scatter(scored, token_log_prob)
+        if entropy is not None:
+            entropy = zeros.masked_scatter(scored, entropy)
 
     return token_log_prob, mask, entropy
 
@@ -688,6 +786,7 @@ def rl_step(
                     pad_token_id=mb.get("pad_token_id"),
                     stop_token_id=mb.get("stop_token_id"),
                     response_lengths=mb.get("response_lengths"),
+                    train_without_padding=cfg.train_without_padding,
                 )
                 # old_logp = the epoch-1 forward, detached. The rollout weights
                 # ARE the epoch-1 weights, and the recompute the trainer used to
