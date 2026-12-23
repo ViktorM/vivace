@@ -24,7 +24,7 @@ class LLM:
     def __init__(self, worker_extension_cls="builtins.object", **settings):
         self.pipe, its_end = multiprocessing.Pipe()
         start = multiprocessing.get_context("fork").Process
-        start(target=engine, args=(its_end, worker_extension_cls)).start()
+        start(target=engine, args=(its_end, worker_extension_cls), daemon=True).start()
 
     def collective_rpc(self, method):
         self.pipe.send(method)

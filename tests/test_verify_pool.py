@@ -115,3 +115,17 @@ def test_the_workers_end_with_the_run(doing, stop):
 def test_ctrl_c_while_the_workers_start_ends_the_run():
     """At its end Python waits for every process that has started, and these wait for work."""
     assert "KeyboardInterrupt" in errors_until_all_have_ended(A_RUN + STOPS_WHILE_THEY_START)
+
+
+ENDS_BY_ITSELF = """
+import torch                    # with it Python takes the pool apart only at its very end
+import vivace.rewards as rewards
+
+rewards.warm_verify_pool()
+print("ready", flush=True)
+"""
+
+
+def test_a_script_that_ends_by_itself_prints_no_error():
+    """It looked like a crash: "Exception ignored in ...", after the last line of the script."""
+    assert "Exception" not in errors_until_all_have_ended(ENDS_BY_ITSELF)

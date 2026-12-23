@@ -349,9 +349,11 @@ def warm_verify_pool() -> None:
 @atexit.register  # after a Ctrl-C while they start, Python would wait for them
 def _kill_workers() -> None:
     """Also one that hangs."""
+    global _VERIFY_POOL
     if _VERIFY_POOL is not None:
         for worker in list(_VERIFY_POOL._processes.values()):
             worker.kill()
+    _VERIFY_POOL = None  # Python cannot take the pool apart without an error at its very end
 
 
 def _restart_verify_pool() -> None:
