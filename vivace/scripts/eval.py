@@ -146,8 +146,6 @@ def main(argv: list[str] | None = None) -> None:
     os.environ.setdefault("VLLM_USE_FASTOKENS", "1")        # as in training
     # A forked engine would keep the pipes of the checkers open: a dead checker could stop the run.
     os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-    # With --top-p below 1 vLLM's faster sampler gives other samples each time, whatever --seed is.
-    os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
     from vllm.lora.request import LoRARequest
@@ -187,8 +185,13 @@ def main(argv: list[str] | None = None) -> None:
             )
             for budget in budgets
         ]
-        outputs = llm.generate(prompts, params, lora_request=lora_request)
-        return [out.outputs for out in outputs]
+        # llm.generate() starts with the first prompts that arrive. How many these are changes from
+        # run to run, and with it the rounding. Here vLLM waits for all, so the same command gives
+        # the same responses. Not with an adapter: vLLM adds up its parts in a changing order.
+        llm.sleep(level=0)
+        llm.enqueue(prompts, params, lora_request=lora_request)
+        llm.wake_up(tags=["scheduling"])
+        return [out.outputs for out in llm.wait_for_completion()]
 
     results = []
     for model, lora_request in models:
