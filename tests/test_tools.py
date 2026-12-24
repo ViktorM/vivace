@@ -53,8 +53,7 @@ def engine_calls(monkeypatch, adapter):
     The value of the fixture is a list: its start, then its calls as (prompts, budgets, adapter).
     """
     adapter("folder")
-    for name in ("VLLM_WORKER_MULTIPROC_METHOD", "VLLM_USE_FLASHINFER_SAMPLER"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD", raising=False)
     checkers = []
     monkeypatch.setattr(vivace_eval, "warm_verify_pool", lambda: checkers.append("started"))
 
@@ -74,13 +73,23 @@ def engine_calls(monkeypatch, adapter):
             assert method == "spawn", "a forked engine keeps the pipes of the checkers open"
             calls.append("starts in " + settings["dtype"])
             assert settings["seed"] == 0, "the default of --seed"
-            assert os.environ["VLLM_USE_FLASHINFER_SAMPLER"] == "0", (
-                "with it and --top-p below 1, the same --seed gives other samples every time")
+            self.waits = False
 
         def collective_rpc(self, method):
             assert method == "end_with_the_run"
 
-        def generate(self, prompts, settings, lora_request):
+        def sleep(self, level):
+            assert level == 0, "vLLM only waits: its weights and its cache stay on the GPU"
+            self.waits = True
+
+        def wake_up(self, tags):
+            assert tags == ["scheduling"], "the call that belongs to sleep(level=0)"
+            self.waits = False
+
+        def enqueue(self, prompts, settings, lora_request):
+            assert self.waits, (
+                "vLLM starts with the first prompts that arrive. How many these are changes from "
+                "run to run, and with it the rounding: the same command gives other responses")
             assert not any(hasattr(s, "seed") for s in settings), (
                 "sample i of --seed s gets the seed s + i. So --seed 1 would repeat --seed 0")
             if lora_request == ("broken", "folder"):
@@ -89,7 +98,11 @@ def engine_calls(monkeypatch, adapter):
             answers = ["3", "1", "1"] if lora_request else ["1", "1", "2"]
             outputs = [SimpleNamespace(text=response(a), token_ids=[0] * 7) for a in answers]
             outputs = outputs[:settings[0].n]
-            return [SimpleNamespace(outputs=outputs) for _ in prompts]
+            self.queue = [SimpleNamespace(outputs=outputs) for _ in prompts]
+
+        def wait_for_completion(self):
+            assert not self.waits, "vLLM would wait for ever"
+            return self.queue
 
     def lora_request(name, number, path):
         return name, path

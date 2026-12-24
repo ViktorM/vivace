@@ -24,7 +24,8 @@ class LLM:
     def __init__(self, worker_extension_cls="builtins.object", **settings):
         self.pipe, its_end = multiprocessing.Pipe()
         start = multiprocessing.get_context("fork").Process
-        start(target=engine, args=(its_end, worker_extension_cls)).start()
+        # A daemon does not keep a program alive that stops with an error. A killed one leaves it.
+        start(target=engine, args=(its_end, worker_extension_cls), daemon=True).start()
 
     def collective_rpc(self, method):
         self.pipe.send(method)
@@ -33,6 +34,12 @@ class LLM:
     def generate(self, *args, **settings):
         print("ready", flush=True)
         time.sleep(1000)
+
+    def enqueue(self, *args, **settings):
+        pass
+
+    sleep = wake_up = enqueue
+    wait_for_completion = generate
 
 
 for name, content in {
