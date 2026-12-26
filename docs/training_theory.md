@@ -37,7 +37,7 @@ The order matters for two reasons:
 
 `device_ids` must be the GPU the model is on, not `local_rank`. The two differ when the trainer's GPUs are
 not the first ones of the machine, for example with `trainer_gpus=[2,3]` and no outer `CUDA_VISIBLE_DEVICES`
-mask.
+mask. The same holds for the `device_id` of `init_process_group`: NCCL refuses a tensor on another GPU.
 
 For full fine-tuning (no LoRA), skip step 2.
 
@@ -167,7 +167,7 @@ Every process needs four environment variables. The table gives each variable an
 | Var | Meaning |
 |---|---|
 | `RANK` | global process ID (0..world_size-1) |
-| `LOCAL_RANK` | GPU index on this node (0..gpus_per_node-1) |
+| `LOCAL_RANK` | number of the process on this node, from 0. Its GPU is `trainer_gpus[LOCAL_RANK]` |
 | `WORLD_SIZE` | total processes across all nodes |
 | `MASTER_ADDR` + `MASTER_PORT` | rendezvous TCP/file store |
 

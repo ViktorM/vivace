@@ -45,8 +45,8 @@ What works:
 
 - **DDP with N ranks under torchrun, colocated and disaggregated.** `Trainer.__init__` wraps the model in LoRA
   (peft) first, then in DDP. It saves `_inner_model` before the wrap, because DDP hides the peft methods
-  behind its `__getattr__`. It passes `device_ids=[self.device.index]`, not `local_rank`, so
-  `trainer_gpus=[2,3]` works without an outer CUDA_VISIBLE_DEVICES mask.
+  behind its `__getattr__`. The process group and DDP both get the GPU of the model,
+  `trainer_gpus[local_rank]`, so `trainer_gpus=[2,3]` needs no outer CUDA_VISIBLE_DEVICES mask.
 - **Disaggregated DDP pairs trainers and rollout workers 1:1.** The number of rollout GPUs must equal
   WORLD_SIZE, and the two GPU sets must be disjoint. Each rank owns its vLLM worker and its own NCCL
   communicator for weight sync, on a rank-spaced port (29600 + 10·rank). There is no global group of trainers

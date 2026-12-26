@@ -44,6 +44,7 @@ seen = types.SimpleNamespace(
     sync_error=[],  # after every sync: the largest difference between vLLM's weights and the policy
     sync_hash=[],  # and the hash of all of vLLM's weights
     reference_error=[],  # reference log-probs against those of the model the run started from
+    gpu=None,  # with two trainers: the one that this trainer took before it joined the other
 )
 rewards_before_the_choice = []  # of all groups sampled in this step
 
@@ -94,7 +95,7 @@ class Receiver:
 stand_in("vllm.distributed.device_communicators.pynccl", PyNcclCommunicator=Communicator)
 
 torch.cuda.synchronize = lambda *a, **k: None
-torch.cuda.set_device = lambda *a, **k: None
+torch.cuda.set_device = lambda gpu: setattr(seen, "gpu", gpu)
 torch.cuda.current_device = lambda: 0
 
 storages = {}  # CUDA IPC: the handle is the address of the storage
