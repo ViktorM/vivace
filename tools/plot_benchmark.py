@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 ALGOS = ["grpo", "dr_grpo", "gspo", "dapo", "dapo_ep2", "cispo"]
 COLORS = {"grpo": "#888", "dr_grpo": "#1f77b4", "gspo": "#2ca02c",
           "dapo": "#d62728", "dapo_ep2": "#ff9896", "cispo": "#9467bd"}
-# (pass@1, pass@8) base references from tools/pass_at_k.py, Qwen2.5-1.5B
+# (pass@1, pass@8) of the untrained Qwen2.5-1.5B. vivace-eval --samples 8 prints pass@8 as `any`.
 BASE_PASS = {"gsm8k": (5.08, 27.37), "math500": (4.40, 24.20)}
 
 

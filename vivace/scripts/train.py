@@ -16,6 +16,9 @@ from dataclasses import asdict
 import yaml
 
 from vivace.config import TrainerConfig, load_config, refuse_used_folder
+from vivace.utils.processes import end_vllm_with_the_run
+
+end_vllm_with_the_run()  # Python reads this file in vLLM's processes too, before vLLM loads
 
 # Flag -> the setting that it changes.
 FLAGS = {

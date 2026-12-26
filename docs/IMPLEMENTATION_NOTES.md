@@ -30,10 +30,8 @@ instruct models never needed it. Implement it when an env genuinely benefits fro
 tokenizer. With full fine-tuning it is a full HF checkpoint. There is no mid-run checkpoint and no resume: the
 periodic `save_checkpoint` call is commented out.
 
-Still to do:
-
-- `vivace/utils/checkpointing.py`: all four functions raise NotImplementedError.
-- `vivace/scripts/eval.py::main`: wire up `load_checkpoint`, for runs that only evaluate.
+Still to do: all four functions of `vivace/utils/checkpointing.py` raise NotImplementedError. A saved policy can
+be scored without them: `vivace-eval` reads `final_model`.
 
 ## Distributed training with DDP
 

@@ -42,7 +42,7 @@ This file is a skeleton. The hot spots that need real code:
    never emits `<python>` tags and the env is just MATH with extra latency.
 
 4. `MathPythonEnv.reward_fn` — typically the SAME math_verify reward as
-   `MATHEnv`. The reward function operates on the concatenated assistant
+   `MathSetEnv`. The reward function operates on the concatenated assistant
    text (skipping tool outputs), so existing math_verify pipelines work.
 
 5. `MathPythonEnv.tool_reward` — optional. Start with default (0.0). After
@@ -144,22 +144,22 @@ class MathPythonEnv(MultiTurnEnv):
     max_turns: int = 8
 
     def __init__(self, corpus: str = "hendrycks", reward_overrides: dict | None = None):
-        # HINT: lean on the existing single-turn MATHEnv for split loading
+        # HINT: lean on the existing single-turn MathSetEnv for split loading
         # and reward configuration. The tool layer doesn't need to re-implement
         # data loading. Pseudocode:
         #
-        #     from vivace.envs.math import MATHEnv
-        #     self._inner = MATHEnv(corpus=corpus, reward_overrides=reward_overrides)
+        #     from vivace.envs.math import MathSetEnv
+        #     self._inner = MathSetEnv(corpus=corpus, reward_overrides=reward_overrides)
         #
         # Then `load_split` and `format_prompt` and `reward_fn` can mostly
         # delegate to `self._inner`, with `format_prompt` augmenting the
         # system message to advertise the tool.
-        raise NotImplementedError("Wire up the inner MATHEnv and store it on self.")
+        raise NotImplementedError("Wire up the inner MathSetEnv and store it on self.")
 
     # --- Env contract --------------------------------------------------------
 
     def load_split(self, split: str) -> list[Example]:
-        """Delegate to the wrapped MATHEnv. Tool support doesn't change the data."""
+        """Delegate to the wrapped MathSetEnv. Tool support doesn't change the data."""
         raise NotImplementedError("Return self._inner.load_split(split)")
 
     def format_prompt(self, example: Example) -> str:
@@ -167,10 +167,10 @@ class MathPythonEnv(MultiTurnEnv):
 
         IMPLEMENTATION HINTS
         --------------------
-        - Take the wrapped MATHEnv's prompt as a base.
+        - Take the wrapped MathSetEnv's prompt as a base.
         - Prepend a system instruction explaining the `<python>...</python>`
           syntax and that results come back wrapped in `<result>...</result>`.
-        - Final answer marker: `<answer>...</answer>`, what the inner MATHEnv reward extracts.
+        - Final answer marker: `<answer>...</answer>`, what the inner MathSetEnv reward extracts.
         - Without this system message, the policy never emits tool calls
           (cold-start problem). You may want a short SFT warmup on a few
           curated tool-using examples to prime the behavior before RL —
@@ -191,7 +191,7 @@ class MathPythonEnv(MultiTurnEnv):
 
     @property
     def reward_fn(self) -> Callable[[str, Example], float]:
-        """Same math_verify-based reward as MATHEnv.
+        """Same math_verify-based reward as MathSetEnv.
 
         The rollout loop passes ONLY the concatenated assistant text (NOT the
         tool outputs), so the inner reward works unchanged — it reads the

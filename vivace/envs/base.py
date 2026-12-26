@@ -27,6 +27,17 @@ from typing import Callable
 
 from vivace.rewards import answer_match, extract_answer, to_float
 
+# One wording for every maths set, so that the results on two sets can be compared.
+SYSTEM_PROMPT = """\
+Respond in the following format:
+<think>
+...
+</think>
+<answer>
+...
+</answer>
+"""
+
 
 @dataclass
 class Example:
@@ -46,10 +57,9 @@ class Env(ABC):
         """Return all examples in a split. `split` is 'train' or 'eval'."""
         ...
 
-    @abstractmethod
     def format_prompt(self, example: Example) -> str:
         """Format a problem into the prompt string fed to the policy."""
-        ...
+        return f"{SYSTEM_PROMPT}\nProblem: {example.problem}\n"
 
     @property
     @abstractmethod
@@ -71,7 +81,8 @@ class Env(ABC):
         Default: numeric match on the extracted <answer> block. Envs whose
         ground truths are not plain numbers (LaTeX math) MUST override —
         float comparison scores every non-numeric answer as wrong.
-        Must agree with the correctness component of `reward_fn`.
+        What `reward_fn` pays as right must be right here too. This check may accept
+        more, as that of GSM8K does.
         """
         ans = extract_answer(response)
         return bool(ans) and answer_match(to_float(example.answer), to_float(ans))

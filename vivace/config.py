@@ -371,6 +371,7 @@ def validate(cfg: TrainerConfig, processes: int) -> None:
     need(len(cfg.train_sets) > 0, "env_name is empty: name the training set")
     need(len(cfg.train_sets) == 1 or cfg.eval_envs, "several training sets: name the eval_envs")
     scored = cfg.eval_envs or cfg.train_sets
+    need(len(set(scored)) == len(scored), f"eval_envs names a set twice: {scored}")
     sets = {"env_kwargs": cfg.train_sets, "eval_env_kwargs": scored, "eval_max_new_tokens": scored}
     for key, names in sets.items():
         value = getattr(cfg, key)

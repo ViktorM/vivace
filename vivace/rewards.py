@@ -41,6 +41,12 @@ class RewardConfig:
     overlong_penalty: float = 0.0
     overlong_buffer_tokens: int = 256
 
+    def __post_init__(self):
+        for name, value in vars(self).items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                # YAML reads 1e0 as text.
+                raise ValueError(f"reward_overrides: {name} must be a number, got {value!r}")
+
 
 DEFAULT_REWARD_CONFIG = RewardConfig()
 
@@ -55,6 +61,27 @@ def extract_answer(text: str) -> str:
     if "<answer>" not in text:
         return ""
     return text.split("<answer>")[-1].split("</answer>")[0].strip()
+
+
+def extract_boxed(text: str) -> str | None:
+    """Pull the contents of the last \\boxed{...} in `text`.
+
+    Brace-balanced — naive regex misses nested braces (\\boxed{\\frac{1}{2}}).
+    Returns None if no \\boxed{ token is present.
+    """
+    idx = text.rfind("\\boxed{")
+    if idx < 0:
+        return None
+    depth = 0
+    start = idx + len("\\boxed{")
+    for i, ch in enumerate(text[start:], start):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            if depth == 0:
+                return text[start:i]
+            depth -= 1
+    return None
 
 
 def to_float(x) -> Optional[float]:
@@ -234,21 +261,6 @@ def gsm8k_reward_batch(
     return (totals, components) if return_components else totals
 
 
-def gsm8k_reward_single(
-    response: str,
-    example,
-    response_token_count: int | None = None,
-    max_new_tokens: int | None = None,
-) -> float:
-    """Single-example variant for `Env.reward_fn`. Takes the full Example (only
-    `.answer` is used today); rationale in `Env.reward_fn`."""
-    tokens = [response_token_count] if response_token_count is not None else None
-    return gsm8k_reward_batch(
-        [response], [example.answer], DEFAULT_REWARD_CONFIG,
-        response_token_counts=tokens, max_new_tokens=max_new_tokens,
-    )[0]
-
-
 # =============================================================================
 # Math (Hendrycks MATH / MATH-500 / AIME) — LaTeX-aware verifier
 # =============================================================================
@@ -421,6 +433,29 @@ def math_correct_batch(gts: list[str], preds: list[str]) -> list[bool]:
     return out
 
 
+# In "5-7" the minus sign follows a digit. So the last number there is 7 and not -7.
+_NUMBER_IN_TEXT = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?")
+
+
+def check_numbers(gts: list[str], preds: list[str]) -> list[bool]:
+    """Which answers are right in the test of GSM8K.
+
+    The answer is what stands in the <answer> block. If it has a \\boxed{}, only the last box
+    counts. Else it is right when all of it is the number, or when its last number is: "Sally spends
+    a total of $32." A model that learned on MATH writes such boxes and sentences.
+    """
+    boxes = [extract_boxed(pred) for pred in preds]
+    # str, because old files of saved answers hold the reference as a float.
+    boxes_right = math_correct_batch([str(gt) for gt in gts], [box or "" for box in boxes])
+    right = []
+    for gt, pred, box, box_right in zip(gts, preds, boxes, boxes_right):
+        numbers = _NUMBER_IN_TEXT.findall(pred)
+        last = numbers[-1].rstrip(",") if numbers else ""
+        text_right = answer_match(gt, pred) or answer_match(gt, last)
+        right.append(text_right if box is None else box_right)
+    return right
+
+
 def math_correctness_reward(
     responses: list[str], answers: list[str], cfg: RewardConfig = DEFAULT_REWARD_CONFIG
 ) -> list[float]:
@@ -457,17 +492,3 @@ def math_reward_batch(
         components["overlong"] = overlong_penalty_reward(response_token_counts, max_new_tokens, cfg)
     totals = [sum(c[i] for c in components.values()) for i in range(len(responses))]
     return (totals, components) if return_components else totals
-
-
-def math_reward_single(
-    response: str,
-    example,
-    response_token_count: int | None = None,
-    max_new_tokens: int | None = None,
-) -> float:
-    """Single-example variant for `Env.reward_fn`. Hendrycks MATH / MATH-500 / AIME."""
-    tokens = [response_token_count] if response_token_count is not None else None
-    return math_reward_batch(
-        [response], [example.answer], DEFAULT_REWARD_CONFIG,
-        response_token_counts=tokens, max_new_tokens=max_new_tokens,
-    )[0]

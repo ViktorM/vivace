@@ -9,6 +9,8 @@ import time
 import pytest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The package beside these tests, whatever is installed and wherever pytest was started.
+PYTHONPATH = os.pathsep.join(p for p in (REPO, os.environ.get("PYTHONPATH")) if p)
 FROM_THE_SHELL = ("RANK", "LOCAL_RANK", "WORLD_SIZE", "WANDB_MODE")  # not wanted in the children
 
 
@@ -20,8 +22,7 @@ def run_on_cpu(command, folder, n_processes=1, seconds=180, **more_env):
     """
     env = {k: v for k, v in os.environ.items() if k not in FROM_THE_SHELL}
     env.update(
-        # The package beside these tests, whatever is installed and wherever pytest was started.
-        PYTHONPATH=os.pathsep.join(p for p in (REPO, env.get("PYTHONPATH")) if p),
+        PYTHONPATH=PYTHONPATH,
         CUDA_VISIBLE_DEVICES="",
         OMP_NUM_THREADS="1",
         TOKENIZERS_PARALLELISM="false",
@@ -82,11 +83,13 @@ def terminated(run):
 def errors_until_all_have_ended(program, stop=None):
     """Starts a run with processes of its own and stops it. Fails when one of them is still there.
 
-    The program prints "ready" when it can be stopped. Without `stop` it stops itself.
+    The program is a text, or a list with a file and its arguments. It prints "ready" when it can
+    be stopped. Without `stop` it stops itself.
     """
     run = subprocess.Popen(
-        [sys.executable, "-c", program],
+        [sys.executable, *(["-c", program] if isinstance(program, str) else program)],
         cwd=REPO,
+        env=os.environ | {"PYTHONPATH": PYTHONPATH},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

@@ -95,9 +95,9 @@ Final gsm8k accuracy of each seed, in percent:
 | DAPO | 71.2 | 74.3 | 72.0 |
 | CISPO | 69.2 | 70.5 | 70.6 |
 
-**Base reference.** The untrained Qwen2.5-1.5B, measured with
-`tools/pass_at_k.py`, has gsm8k pass@1 = 5.08% and pass@8 = 27.37%, and
-math500 pass@1 = 4.40% and pass@8 = 24.20%.
+**Base reference.** The untrained Qwen2.5-1.5B has gsm8k pass@1 = 5.08% and
+pass@8 = 27.37%, and math500 pass@1 = 4.40% and pass@8 = 24.20%. Today
+`vivace-eval --samples 8 --temperature 0.7 --top-p 0.95` measures pass@8, as `any`.
 
 ### Findings of gsm8k v1
 
@@ -316,8 +316,8 @@ the number of problems solved.
 
 *The gsm8k transfer column is a re-evaluation of the saved adapters after the
 runs, at a budget of 1024 tokens and with answer extraction that looks at the
-boxed answer first (`tools/reeval_budget.py`). The numbers measured inside the
-runs carry the two eval artifacts of finding 3.
+boxed answer first (`tools/reeval_budget.py` of commit 28e35f8). The numbers
+measured inside the runs carry the two eval artifacts of finding 3.
 
 ### Findings of the Math sweep
 
@@ -409,8 +409,8 @@ Each entry names the tools for one stage of the benchmark.
 - **Plots.** `tools/plot_benchmark.py`, `tools/plot_topp_ab.py` and
   `tools/plot_wallclock.py` draw the figures.
 - **Offline re-scoring.** `tools/rescore_evals.py` scores saved eval dumps
-  again through a fixed verifier. `tools/reeval_budget.py` evaluates saved
-  adapters again with a different token budget or answer extraction.
+  again through a fixed verifier. `vivace-eval` evaluates saved adapters again,
+  for example with a different token budget.
 
 ## Pending
 

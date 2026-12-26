@@ -35,11 +35,10 @@ from vivace.algos.policy_gradient import (
 )
 from vivace.envs.base import Env, Example
 from vivace.envs import Env, make_env
-from vivace.envs.gsm8k import GSM8KEnv
 from vivace.rollout.hf_sampler import sample_responses
 from vivace.rollout.vllm_worker import VLLMRolloutWorker
 from vivace.rewards import extract_answer
-from vivace.eval.runner import evaluate_model, compare_metrics, sample_evaluate
+from vivace.eval.runner import evaluate_model, compare_metrics
 from vivace.utils.stats import TrainingStats
 from vivace.utils.logging import (
     ConsoleLogger, init_wandb, log_metrics, log_eval_metrics, log_eval_time_total,

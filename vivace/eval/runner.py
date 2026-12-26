@@ -1,9 +1,8 @@
-"""Evaluation harness — pass@1, maj@k, pass@k.
+"""Evaluation harness — pass@1 and maj@k.
 
 Two generation backends:
   - HF: model.generate() — works everywhere, slower
-  - vLLM: greedy eval calls `worker.llm.generate` directly (one call, current
-    LoRA attached); sampling eval uses `VLLMRolloutWorker.generate(n=k)`.
+  - vLLM: `worker.llm.generate` directly (one call, current LoRA attached).
 
 `evaluate_model` is the workhorse: greedy decode (T=0), `env.is_correct_batch`
 for accuracy and `env.reward_breakdown` for avg_reward, returns metrics +
@@ -14,12 +13,46 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 import torch
 
-from vivace.envs.math import _extract_boxed
-from vivace.rewards import extract_answer, to_float
+from vivace.envs import Env, Example
+from vivace.rewards import extract_answer, extract_boxed, to_float
+
+
+@dataclass
+class EvalSet:
+    name: str
+    env: Env
+    problems: list[Example]
+    max_new_tokens: int
+
+
+def answer_in_one_call(sets: list[EvalSet], generate: Callable) -> list[list]:
+    """One list for each set, in the order of `sets`. It holds one item for each problem of the set,
+    in the order of the problems.
+
+    `generate(prompts, budgets)` answers the prompts of all sets in one call. It returns one item
+    for each prompt. The longest budgets come first: a few long answers that start last would keep
+    the whole call waiting.
+    """
+    longest_first = sorted(range(len(sets)), key=lambda i: -sets[i].max_new_tokens)
+    prompts, budgets = [], []
+    for i in longest_first:
+        for problem in sets[i].problems:
+            prompts.append(sets[i].env.format_prompt(problem))
+            budgets.append(sets[i].max_new_tokens)
+    answers = generate(prompts, budgets) if prompts else []
+
+    answers_of_set, start = {}, 0
+    for i in longest_first:
+        end = start + len(sets[i].problems)
+        answers_of_set[i] = answers[start:end]
+        start = end
+    return [answers_of_set[i] for i in range(len(sets))]
 
 
 @torch.no_grad()
@@ -190,103 +223,6 @@ def _eval_generate_vllm(
     return [(req.outputs[0].text, len(req.outputs[0].token_ids)) for req in outputs]
 
 
-def sample_evaluate(
-    examples: list,
-    env,
-    tokenizer,
-    k: int = 8,
-    n: int = 200,
-    max_new_tokens: int = 192,
-    temperature: float = 0.7,
-    top_p: float = 0.95,
-    model=None,
-    vllm_worker=None,
-    device: str = "cuda",
-) -> dict:
-    """Generate k responses per prompt and compute pass@k + maj@k.
-
-    Uses vLLM when available (much faster for k>1 via SamplingParams(n=k)).
-    Falls back to HF generate with prompt duplication.
-
-    Returns dict with pass_at_k, maj_at_k, and per-prompt details.
-    """
-    subset = examples if n == -1 else examples[:n]
-    t0 = time.time()
-
-    if vllm_worker is not None:
-        responses_per_prompt = _sample_generate_vllm(
-            vllm_worker, tokenizer, subset, env,
-            k=k, max_new_tokens=max_new_tokens,
-            temperature=temperature, top_p=top_p,
-        )
-    elif model is not None:
-        responses_per_prompt = _sample_generate_hf(
-            model, tokenizer, subset, env,
-            k=k, max_new_tokens=max_new_tokens,
-            temperature=temperature, top_p=top_p,
-            device=device,
-        )
-    else:
-        raise ValueError("Either model or vllm_worker must be provided")
-
-    elapsed = time.time() - t0
-
-    return {
-        "pass_at_k": pass_at_k(responses_per_prompt, subset, env, k),
-        "maj_at_k": maj_at_k(responses_per_prompt, subset, env, k),
-        "k": k,
-        "n": len(subset),
-        "eval_time_s": elapsed,
-    }
-
-
-@torch.compiler.set_stance("force_eager")      # layers that are compiled run as if they were not
-@torch.no_grad()
-def _sample_generate_hf(
-    model, tokenizer, examples, env,
-    k: int, max_new_tokens: int, temperature: float, top_p: float,
-    device: str,
-) -> list[list[str]]:
-    """Generate k responses per prompt using HF generate (prompt duplication)."""
-    model.eval()
-    responses_per_prompt = []
-    for ex in examples:
-        prompt = env.format_prompt(ex)
-        prompts_k = [prompt] * k
-        enc = tokenizer(prompts_k, return_tensors="pt", padding=True).to(device)
-        plen = enc["input_ids"].shape[1]
-        gen = model.generate(
-            **enc,
-            do_sample=True,
-            temperature=temperature,
-            top_p=top_p,
-            top_k=0,
-            repetition_penalty=1.0,
-            max_new_tokens=max_new_tokens,
-            pad_token_id=tokenizer.eos_token_id,
-        )
-        responses = tokenizer.batch_decode(gen[:, plen:], skip_special_tokens=True)
-        responses_per_prompt.append(responses)
-    model.train()
-    return responses_per_prompt
-
-
-def _sample_generate_vllm(
-    vllm_worker, tokenizer, examples, env,
-    k: int, max_new_tokens: int, temperature: float, top_p: float,
-) -> list[list[str]]:
-    """Generate k responses per prompt using vLLM (native sibling sampling)."""
-    prompts = [env.format_prompt(ex) for ex in examples]
-    _, texts = vllm_worker.generate(
-        prompts=prompts,
-        temperature=temperature,
-        top_p=top_p,
-        max_tokens=max_new_tokens,
-        n=k,
-    )
-    return texts  # already [B][k]
-
-
 def compare_metrics(before: dict, after: dict, label: str = "") -> None:
     print(f"\n{'=' * 65}")
     if label:
@@ -316,52 +252,6 @@ def compare_metrics(before: dict, after: dict, label: str = "") -> None:
     print(f"{'=' * 65}")
 
 
-def show_examples(correct: list, incorrect: list, n: int = 3) -> None:
-    for label, items in [("CORRECT", correct), ("INCORRECT", incorrect)]:
-        print(f"\n{label} ({len(items)} total):")
-        for ex in items[:n]:
-            print(f"  Q: {ex['question']}")
-            print(f"  GT: {ex['ground_truth']}  Pred: {ex['predicted']}  R: {ex['reward']:.2f}")
-            print(f"  {ex['response'][:300]}")
-            print()
-
-
-@torch.no_grad()
-def preview_progress(
-    model,
-    tokenizer,
-    examples: list,
-    env,
-    n: int = 3,
-    max_new_tokens: int = 256,
-    label: str = "",
-    device: str = "cuda",
-) -> None:
-    """Quick visual sanity check during training. Greedy decode N random examples."""
-    import random
-
-    model.eval()
-    subset = random.sample(examples, min(n, len(examples)))
-    prompts = [env.format_prompt(ex) for ex in subset]
-    enc = tokenizer(prompts, return_tensors="pt", padding=True).to(device)
-    plen = enc["input_ids"].shape[1]
-    gen = model.generate(
-        **enc,
-        do_sample=False,
-        max_new_tokens=max_new_tokens,
-        pad_token_id=tokenizer.eos_token_id,
-    )
-    responses = tokenizer.batch_decode(gen[:, plen:], skip_special_tokens=True)
-    print(f"\n{'=' * 60}\n {label}\n{'=' * 60}")
-    for ex, resp in zip(subset, responses):
-        ans = extract_answer(resp)
-        match = "OK" if ans == ex.answer else "MISS"
-        print(f"Q: {ex.problem}")
-        print(f"GT: {ex.answer}  Pred: {ans}  {match}")
-        print(f"{resp[:400]}\n{'-' * 60}")
-    model.train()
-
-
 _MATH_DELIMS = (("$$", "$$"), ("$", "$"), ("\\(", "\\)"), ("\\[", "\\]"))
 
 
@@ -369,7 +259,7 @@ def _answer_core(ans: str) -> str:
     """The answer inside an <answer> block without its wrapping: the contents of the
     last balanced \\boxed{...} when there is one (prose around it is dropped), else
     the block with one pair of enclosing math delimiters removed."""
-    boxed = _extract_boxed(ans)
+    boxed = extract_boxed(ans)
     if boxed is not None:
         return boxed.strip()
     core = ans.strip()
@@ -393,19 +283,6 @@ def _vote_key(ans: str) -> str:
     if f is None or abs(f) >= 2**53:   # past 2**53 a float merges neighbouring integers
         return core
     return repr(f)
-
-
-def pass_at_k(
-    responses_per_prompt: list[list[str]], examples: list, env, k: int
-) -> float:
-    """Fraction of prompts with at least one correct answer in top-k samples.
-    Correctness is `env.is_correct` — same verifier as the reward path."""
-    assert len(responses_per_prompt) == len(examples)
-    hits = sum(
-        1 for samples, ex in zip(responses_per_prompt, examples)
-        if any(env.is_correct(r, ex) for r in samples[:k])
-    )
-    return hits / max(len(examples), 1)
 
 
 def maj_at_k(

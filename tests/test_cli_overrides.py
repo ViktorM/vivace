@@ -119,6 +119,7 @@ def test_reading_settings_does_not_import_torch():
     ("eval_interval=-1", "eval_interval"),
     ("eval_max_new_tokens=[1, 2, 3]", "eval_max_new_tokens"),
     ("env_name=[gsm8k, math]", "eval_envs"),                # which of them would be scored?
+    ("eval_envs=[math500, math500]", "math500"),            # one result would hide the other
     ("env_name=[]", "env_name"),
     ("dtype=fp8", "dtype"),
     ("vllm_max_model_len=256", "vllm_max_model_len"),       # no room for a prompt
