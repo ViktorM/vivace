@@ -4,9 +4,12 @@ vLLM works in a process of its own. A program that is killed cannot tell it to e
 that process stays, and with it its memory on the GPU, until somebody finds it.
 """
 
+import subprocess
+import sys
+
 import pytest
 
-from tests.cpu_process import errors_until_all_have_ended, killed, terminated
+from tests.cpu_process import REPO, errors_until_all_have_ended, killed, terminated
 
 STAND_IN = r"""
 import importlib, multiprocessing, os, sys, time, types
@@ -83,3 +86,43 @@ SCORING_ON_TWO_GPUS = SCORING.replace('"math500"])', '"math500", "--tensor-paral
                          ids=["vivace-train", "vivace-eval", "vivace-eval on two GPUs"])
 def test_vllm_ends_with_the_run(program, stop):
     errors_until_all_have_ended(program, stop)
+
+
+# Like the file that pip installs for the command. vLLM works in a process that Python starts anew,
+# and there Python reads this file first. `vllm` stands for the half minute that vLLM needs until it
+# can be called. The process has the name that vLLM gives it.
+KILLED_AT_THE_START = """
+import multiprocessing, time
+from vivace.scripts.{script} import main
+
+
+def vllm():
+    print("ready", flush=True)
+    time.sleep(1000)
+
+
+if __name__ == "__main__":
+    process = multiprocessing.get_context("spawn").Process(target=vllm, name="EngineCore")
+    process.start()
+    process.join()
+"""
+
+
+@pytest.mark.parametrize("script", ["train", "eval"])
+def test_vllm_ends_with_a_run_that_is_killed_while_vllm_starts(script, tmp_path):
+    program = tmp_path / f"vivace-{script}"
+    program.write_text(KILLED_AT_THE_START.format(script=script))
+    errors_until_all_have_ended([program], killed)
+
+
+@pytest.mark.parametrize("script", ["train", "eval"])
+def test_the_run_itself_goes_on_when_its_shell_ends(script):
+    """For example after `nohup vivace-eval ... &`."""
+    program = f"""
+import ctypes, vivace.scripts.{script}
+
+signal = ctypes.c_int()
+ctypes.CDLL(None).prctl(2, ctypes.byref(signal))  # 2 is PR_GET_PDEATHSIG
+assert signal.value == 0, "Linux kills this run when the process that started it ends"
+"""
+    subprocess.run([sys.executable, "-c", program], cwd=REPO, check=True)

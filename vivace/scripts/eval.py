@@ -33,6 +33,9 @@ from functools import partial
 from vivace.envs import ENV_REGISTRY, make_env
 from vivace.eval.runner import EvalSet, answer_in_one_call, maj_at_k
 from vivace.rewards import warm_verify_pool
+from vivace.utils.processes import end_vllm_with_the_run
+
+end_vllm_with_the_run()  # Python reads this file in vLLM's processes too, before vLLM loads
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
