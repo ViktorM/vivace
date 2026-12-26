@@ -1,0 +1,35 @@
+# How the speed grows with the number of GPUs: 1, 2, 4 or 8 GPUs with 80 GB in one node. It is one
+# file, so the work of every GPU is always the same.
+#   torchrun --nproc_per_node=8 -m vivace.scripts.train --config experiments/math_1.5b_80gb.yaml
+#
+# A step, on every GPU:
+#   samples     16 problems with 8 responses each
+#   trains on   the 8 with the largest reward differences: 2 of 4 in each of 4 passes
+#               One GPU trains on 64 responses, eight GPUs on 512.
+# The run:
+#   reward      2 for the right answer, up to 1 for the format
+#   trained     a LoRA adapter of rank 16 on the q, k, v and o matrices of every attention layer
+#   lr          up to its value in 10 steps, then a cosine down to 20 % of it
+model_name: Qwen/Qwen2.5-1.5B
+env_name: math
+max_prompt_tokens: 512
+
+rl:
+  loss_type: cispo
+  adv_type: rloo
+  batch_size: 2                # 16 responses at once. 32 fit only up to about 500 tokens each
+  group_size: 8
+  grad_accum_steps: 4
+  optim_epochs: 2
+  max_new_tokens: 1024
+  temperature: 0.7
+  lr: 2.0e-5
+  kl_coef: 0.01
+
+num_steps: 200
+eval_interval: 50
+eval_n: -1
+eval_envs: [gsm8k, math500]
+gpu_memory_utilization: 0.7
+vllm_max_model_len: 1536       # 512 prompt tokens + 1,024
+vllm_max_num_seqs: 256

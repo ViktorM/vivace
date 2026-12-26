@@ -44,6 +44,7 @@ seen = types.SimpleNamespace(
     sync_error=[],  # after every sync: the largest difference between vLLM's weights and the policy
     sync_hash=[],  # and the hash of all of vLLM's weights
     reference_error=[],  # reference log-probs against those of the model the run started from
+    gpu=None,  # with two trainers: the one that this trainer took before it joined the other
 )
 rewards_before_the_choice = []  # of all groups sampled in this step
 
@@ -94,7 +95,7 @@ class Receiver:
 stand_in("vllm.distributed.device_communicators.pynccl", PyNcclCommunicator=Communicator)
 
 torch.cuda.synchronize = lambda *a, **k: None
-torch.cuda.set_device = lambda *a, **k: None
+torch.cuda.set_device = lambda gpu: setattr(seen, "gpu", gpu)
 torch.cuda.current_device = lambda: 0
 
 storages = {}  # CUDA IPC: the handle is the address of the storage
@@ -302,8 +303,10 @@ def weight_vllm_should_hold(name):
 
 
 class Engine:
-    def __init__(self, model_name, colocated, gpu_ids, enable_lora, **_):
-        seen.engine = dict(gpu_ids=gpu_ids, colocated=colocated, enable_lora=enable_lora)
+    def __init__(self, model_name, colocated, gpu_ids, enable_lora, dtype, **_):
+        seen.engine = dict(
+            gpu_ids=gpu_ids, colocated=colocated, enable_lora=enable_lora, dtype=dtype
+        )
         self.colocated, self.asleep, self._current_lora = colocated, False, None
         self.weights = checkpoint_as_vllm_loads_it(model_name)
         self.llm = types.SimpleNamespace(generate=self._evaluate, reset_prefix_cache=lambda: None)
@@ -392,6 +395,7 @@ class Engine:
         self._after_sync()
 
     def update_lora(self, path):
+        seen.adapter_folder = path
         adapter = load_file(os.path.join(path, "adapter_model.safetensors"))
         assert len(adapter) == sum(p.requires_grad for p in policy.parameters())
         self.weights.update({"adapter:" + name: tensor for name, tensor in adapter.items()})
@@ -416,7 +420,8 @@ class Engine:
 vivace.rollout.vllm_worker.VLLMRolloutWorker = Engine
 
 import vivace.train.trainer  # noqa: E402  (imports the worker by name)
-from vivace.scripts.train import build_trainer_config  # noqa: E402
+from vivace.algos.types import RLConfig  # noqa: E402
+from vivace.config import TrainerConfig  # noqa: E402
 
 # ---------------------------------------------------------- the training pass, written down
 
@@ -461,17 +466,16 @@ vivace.train.trainer.rl_step = recorded_rl_step
 
 # ---------------------------------------------------------- the run
 
-cfg = build_trainer_config(
-    {
-        **settings,
-        "model_name": model_path,
-        "run_dir": os.path.join(out, "run"),
-        # The default goes by the last part of run_dir, which is the same in all these runs.
-        "weight_sync_disk_path": os.path.join(out, "adapter"),
-    }
+settings["rl"] = RLConfig(**settings["rl"])
+cfg = TrainerConfig(
+    **settings,
+    model_name=model_path,
+    # As when the recipe names no folder: every process has another one, and rank 0 decides.
+    run_dir=os.path.join(out, f"run{rank or ''}"),
 )
-os.makedirs(cfg.run_dir, exist_ok=True)
 trainer = vivace.train.trainer.Trainer(cfg)
+assert cfg.run_dir == os.path.join(out, "run")
+os.makedirs(cfg.run_dir, exist_ok=True)
 policy = trainer._inner_model
 start = copy.deepcopy(policy).eval()
 trainer.train()

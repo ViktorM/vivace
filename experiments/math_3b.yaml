@@ -1,0 +1,5 @@
+# As math_1.5b.yaml, with the 3B model.
+base: math_1.5b.yaml
+model_name: Qwen/Qwen2.5-3B
+gpu_memory_utilization: 0.42
+vllm_max_num_seqs: 24          # about 166 MB of KV cache per response

@@ -228,8 +228,8 @@ gsm8k accuracy of each seed.
    (`gsm8k-v2-20260610_1029_dapo_ep2`) left gsm8k unchanged (70.68 vs 70.56).
    math500 improved on all three paired seeds (+2.8/+2.0/+1.6, mean +2.1), and
    this is the best math500 cell of the sweep. More optimization per batch
-   improved transfer and not in-domain accuracy. The configs and the generator
-   now default DAPO to ep=2 (budget-matched).
+   improved transfer and not in-domain accuracy. The recipes now give DAPO
+   ep=2 too (budget-matched).
 
 3. **Clipping is inert.** With ep=1, DAPO's `clip_frac` ≡ 0 for a structural
    reason: at `optim_epochs=1` the ratio is exactly 1. With ep=2, DAPO's
@@ -387,9 +387,9 @@ runs carry the two eval artifacts of finding 3.
 
 ### Follow-ups proposed (both applied in September 2026)
 
-- **Math configs.** Raise the gsm8k `eval_max_new_tokens` from 256 to 1024, in
-  the configs and in the generator. This matches the budget of math500 and
-  costs no wall-clock time at the observed cap rates.
+- **Math recipe.** Raise the gsm8k `eval_max_new_tokens` from 256 to 1024. This
+  matches the budget of math500 and costs no wall-clock time at the observed
+  cap rates.
 - **gsm8k eval matcher.** Adopt boxed-first extraction, so that cross-domain
   evals score answers in the Math format. Like the comma fix, this change only
   loosens the matcher. The training rewards stay untouched. Only the eval
@@ -399,11 +399,11 @@ runs carry the two eval artifacts of finding 3.
 
 Each entry names the tools for one stage of the benchmark.
 
-- **Configs.** `tools/gen_benchmark_configs.py` regenerates
-  `vivace/configs/experiments/v1_1.5b/`.
+- **Recipes.** `experiments/gsm8k_1.5b.yaml` and `experiments/math_1.5b.yaml`
+  hold the settings of all five algorithms, one row for each.
 - **Runs.** `tools/run_2x4090_gsm8k_3seed.sh` runs gsm8k v1, and
   `tools/run_2x4090_math_3seed.sh` runs Math without GRPO. Each runs 3 seeds ×
-  the configs in `vivace/configs/experiments/v1_1.5b/`. First set `REPO` at
+  the algorithms of these recipes. First set `REPO` at
   the top of each script to the folder of your own clone.
 - **Aggregation.** `tools/aggregate_seeds.py` produces the mean ± std tables.
 - **Plots.** `tools/plot_benchmark.py`, `tools/plot_topp_ab.py` and

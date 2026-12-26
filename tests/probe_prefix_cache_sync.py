@@ -22,7 +22,8 @@ import argparse
 import os
 import sys
 
-import yaml
+from vivace.config import load_config
+from vivace.scripts.train import set_environment
 
 PREFIX = ("You are a careful assistant. Respond in the following format: first think step by step "
           "inside <think> tags, then give the final answer inside <answer> tags. Keep the reasoning "
@@ -55,21 +56,16 @@ def main(argv=None):
     p.add_argument("--show-bug", action="store_true", help="first run one sync with the reset bypassed")
     args = p.parse_args(argv)
 
-    with open(args.config) as f:
-        cfg_dict = yaml.safe_load(f)
-    assert cfg_dict.get("mode") == "disaggregated", "probe needs a disaggregated config (engine never sleeps)"
-    cfg_dict["weight_sync_method"] = "nccl"
-    cfg_dict["num_steps"] = 1
-    cfg_dict["eval_interval"] = 10_000
-    cfg_dict.pop("profiling", None)
-    os.environ.setdefault("VLLM_ALLOW_INSECURE_SERIALIZATION", "1")
+    changes = ["weight_sync_method=nccl", "num_steps=1", "eval_interval=0", "profiling=null"]
+    cfg = load_config(args.config, changes)
+    assert cfg.mode == "disaggregated", "probe needs a disaggregated config (engine never sleeps)"
+    set_environment(cfg)      # as a run does
     os.environ.setdefault("WANDB_MODE", "disabled")
 
     import torch
-    from vivace.scripts.train import build_trainer_config
     from vivace.train.trainer import Trainer
 
-    trainer = Trainer(build_trainer_config(cfg_dict))
+    trainer = Trainer(cfg)
     worker = trainer.rollout_worker
     ids = trainer.tokenizer(PREFIX + QUESTION).input_ids
     print(f"[probe] prompt is {len(ids)} tokens = {len(ids) // 16} full cached blocks")

@@ -12,8 +12,10 @@ for the optional SFT warmup path.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-import torch
+if TYPE_CHECKING:
+    import torch
 
 
 @dataclass
@@ -137,6 +139,9 @@ class RLConfig:
         return self.loss_type != "rloo"
 
 
+LOSS_TYPES = ("grpo", "dr_grpo", "dapo", "gspo", "cispo", "rloo", "dg", "dg_cispo")
+
+
 def validate_rl_config(cfg: RLConfig) -> None:
     """Warn+fix known-bad combos; raise on invalid CISPO settings."""
     import warnings
@@ -181,7 +186,7 @@ def validate_rl_config(cfg: RLConfig) -> None:
         raise ValueError(f"group_size must be >= 2, got {cfg.group_size}")
 
     # Fail here, not after model load + vLLM boot + baseline eval.
-    if cfg.loss_type not in {"grpo", "dr_grpo", "dapo", "gspo", "cispo", "rloo", "dg", "dg_cispo"}:
+    if cfg.loss_type not in LOSS_TYPES:
         raise ValueError(f"unknown loss_type {cfg.loss_type!r}")
     if cfg.adv_type not in {"grpo", "dr_grpo", "rloo"}:
         raise ValueError(f"unknown adv_type {cfg.adv_type!r}")

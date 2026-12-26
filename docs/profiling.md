@@ -27,7 +27,7 @@ profiling:
 Run training as usual:
 
 ```bash
-vivace-train --config vivace/configs/your_config.yaml --num-steps 10
+vivace-train --config experiments/your_recipe.yaml --num-steps 10
 ```
 
 Step 5 is the profiler's warmup. Steps 6-7 are recorded. After step 8 the profiler writes two files to
@@ -49,7 +49,7 @@ appear as named `record_function` ranges. Each `step_N` range contains the range
 
 ## The config options
 
-The block below lists every option with its default.
+The block below lists every option with its default. A wrong name or value stops the run at once.
 
 ```yaml
 profiling:

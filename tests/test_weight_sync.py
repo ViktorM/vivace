@@ -27,7 +27,8 @@ import argparse
 import os
 import sys
 
-import yaml
+from vivace.config import load_config
+from vivace.scripts.train import set_environment
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -48,12 +49,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _maybe_enable_vllm_callable_rpc(method: str) -> None:
-    """Same rationale as scripts/train.py: NCCL path pickles callables through collective_rpc."""
-    if method == "nccl":
-        os.environ.setdefault("VLLM_ALLOW_INSECURE_SERIALIZATION", "1")
-
-
 def _disable_wandb() -> None:
     """Trainer() calls init_wandb; disable it so diagnostics don't prompt for login or pollute run history."""
     os.environ.setdefault("WANDB_MODE", "disabled")
@@ -72,34 +67,26 @@ def _print_result(label: str, result: dict) -> None:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv if argv is not None else sys.argv[1:])
 
-    with open(args.config) as f:
-        cfg_dict = yaml.safe_load(f)
-
-    # Override method under test; do NOT silently change mode — a colocated
-    # config makes sync_weights a no-op and the test would falsely fail.
-    cfg_dict["weight_sync_method"] = args.method
-    if cfg_dict.get("mode") != "disaggregated":
+    # Don't actually train — keep the run light. Disable periodic eval and profiling too.
+    cfg = load_config(args.config, [f"weight_sync_method={args.method}", "num_steps=1",
+                                    "eval_interval=0", "profiling=null"])
+    # Do NOT silently change mode — a colocated config makes sync_weights a no-op
+    # and the test would falsely fail.
+    if cfg.mode != "disaggregated":
         print(f"ERROR: test requires mode=disaggregated in the config "
-              f"(got {cfg_dict.get('mode')!r}). In colocated mode sync_weights "
+              f"(got {cfg.mode!r}). In colocated mode sync_weights "
               f"is a no-op and the test can't distinguish working from broken.",
               file=sys.stderr)
         sys.exit(2)
 
-    # Don't actually train — keep the run light. Disable periodic eval too.
-    cfg_dict["num_steps"] = 1
-    cfg_dict["eval_interval"] = 10_000
-    cfg_dict.pop("profiling", None)   # no profiling overhead in the test
-
-    _maybe_enable_vllm_callable_rpc(args.method)
+    set_environment(cfg)      # as a run does
     _disable_wandb()
 
     # Import after env var is set so the vLLM subprocess inherits it.
     import torch
-    from vivace.scripts.train import build_trainer_config
     from vivace.train.trainer import Trainer
     from vivace.utils.weight_sync import verify_weights_match
 
-    cfg = build_trainer_config(cfg_dict)
     print(f"[test] building trainer (weight_sync_method={cfg.weight_sync_method})")
     trainer = Trainer(cfg)
 

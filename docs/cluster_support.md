@@ -250,7 +250,7 @@ This phase produced a Docker image and a validated run on two rented cards.
 
 We skipped a 1× disaggregated baseline, because real vivace runs use at least
 2 GPUs: the trainer and vLLM are on separate cards, as on the desktop.
-`math/cispo_1x80GB_colo.yaml` is the 1× point instead. It is colocated and
+`experiments/math_1.5b_80gb.yaml` on one GPU is the 1× point instead. It is colocated and
 belongs to Phase 2.
 
 1. `docker/Dockerfile` builds the image.
@@ -282,16 +282,29 @@ belongs to Phase 2.
 
 This phase measures how training scales from one GPU to eight.
 
-The configs `math/cispo_{1x,2x,4x,8x}80GB_colo.yaml` give every rank the same
-work: batch size 4, group size 8 and 2 accumulation steps, which is 64
+The recipe `experiments/math_1.5b_80gb.yaml` gives every rank the same
+work: batch size 2, group size 8 and 4 accumulation steps, which is 64
 trajectories per rank per step. The global batch is therefore 64 × the number
 of ranks: 64 / 128 / 256 / 512 trajectories per step. That is 1×–8× the 64 of
 the v1 benchmark. `math/cispo_2x80GB.yaml` is the disaggregated counterpart at 64
 trajectories per step.
 
-One setting still differs: the 2× recipe allows 1,024 new tokens per answer, the
-other three 768. Pass `--max-new-tokens 768` for the 2× point, so that every GPU
-does the same work at all four points.
+The batch size is 2, so 16 responses go through the model at once. With 32 at
+once, a GPU with 80 GB runs out of memory when they have 600 tokens each. This
+was measured on 22 December 2026 on one RTX PRO 6000. PyTorch got only the
+memory that a GPU with 80 GB would leave it:
+
+| responses at once | tokens in each | memory needed, with vLLM asleep | training part of a step |
+|---|---|---|---|
+| 32 | 500 | 65.9 GB | 3.3 s |
+| 32 | 600 | out of memory | |
+| 16 | 500 | 36.0 GB | 3.0 s |
+| 16 | 1,024 | 67.9 GB | 6.7 s |
+| 32, with gradient checkpointing | 1,024 | 36.6 GB | 9.4 s |
+
+It is one file for all four points, so every GPU does the same work at each of
+them. An answer may have 1,024 new tokens. For 768, pass
+`--max-new-tokens 768 --set vllm_max_model_len=1280`.
 
 1. Run all four points on **one 8-GPU node**, on a subset of its GPUs for the
    smaller points. Never run them as four separate cloud invocations, because

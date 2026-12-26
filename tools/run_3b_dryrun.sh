@@ -20,7 +20,6 @@ cd "$(dirname "$0")/.."
 
 TS=$(date +%Y%m%d_%H%M)
 STATUS_LOG=/tmp/vivace_3b_dryrun_status.log
-CFG=vivace/configs/experiments/v1_3b
 
 log_status() { echo "[$(date +%H:%M:%S)] $1 exit=$2" >> "${STATUS_LOG}"; }
 
@@ -30,7 +29,7 @@ run_gsm8k_ddp() {  # $1=seed
     echo "=== $(date +%H:%M:%S) :: dapo_3b_gsm8k seed=${seed} (DDP 2 GPUs) ==="
     CUDA_VISIBLE_DEVICES=0,1 .venv/bin/torchrun --nproc_per_node=2 --master-port=29500 \
         -m vivace.scripts.train \
-        --config ${CFG}/dapo_3b_gsm8k.yaml \
+        --config experiments/gsm8k_3b.yaml --algo dapo \
         --set "seed=${seed}" \
         --run-dir "${run_dir}" \
         --wandb-group "dryrun-3b-gsm8k-${TS}_dapo" > "${run_dir}.log" 2>&1
@@ -42,7 +41,7 @@ run_math_single() {  # $1=seed  $2=gpu
     local run_dir="runs/v1_3b/dapo_3b_math_seed${seed}_1gpu_${TS}"
     echo "=== $(date +%H:%M:%S) :: dapo_3b_math seed=${seed} (single GPU ${gpu}, accum 8) ==="
     .venv/bin/python -m vivace.scripts.train \
-        --config ${CFG}/dapo_3b_math.yaml \
+        --config experiments/math_3b.yaml --algo dapo \
         --set "trainer_gpus=[${gpu}]" --set "rollout_gpus=[${gpu}]" \
         --set "gpu_memory_utilization=0.5" --set "vllm_max_num_seqs=32" \
         --set "rl.grad_accum_steps=8" --set "seed=${seed}" \

@@ -1,0 +1,40 @@
+# GSM8K with every weight trained, without an adapter. A 0.5B model on two GPUs of 24 GB: the
+# trainer on GPU 0, vLLM on GPU 1. So far it has only run for 5 of its 200 steps.
+#   vivace-train --config experiments/gsm8k_0.5b_all_weights.yaml
+#
+# A step:
+#   samples     16 problems with 8 responses each
+#   trains on   all of them, in 16 passes
+# The run:
+#   reward      2 for the right answer, up to 1 for the format, 0.25 for a whole number
+#   trained     every weight of the model
+#   lr          up to its value in 10 steps, then a cosine down to 20 % of it
+#
+# The weights must be float32. A step at lr 1e-6 is smaller than half the distance between two
+# neighbouring bfloat16 numbers, so in bfloat16 almost no weight would change. An adapter has no
+# such problem: it is float32 anyway.
+model_name: Qwen/Qwen2.5-0.5B
+env_name: gsm8k
+mode: disaggregated
+use_lora: false
+dtype: float32
+attn_implementation: sdpa      # FlashAttention computes only in 16 bits
+
+rl:
+  loss_type: grpo
+  adv_type: grpo
+  batch_size: 1
+  group_size: 8
+  grad_accum_steps: 16
+  optim_epochs: 2
+  max_new_tokens: 256
+  temperature: 0.7
+  lr: 1.0e-6
+  kl_coef: 0.04                # the reference is a frozen copy of the model
+  adaptive_sampling: false
+
+num_steps: 200
+eval_n: 500
+eval_interval: 50
+gradient_checkpointing: true   # without it the trainer needs more than 24 GB
+gpu_memory_utilization: 0.7    # the new weights arrive beside vLLM's share, and they are large

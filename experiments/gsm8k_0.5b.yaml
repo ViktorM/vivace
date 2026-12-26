@@ -1,0 +1,42 @@
+# START HERE. GSM8K, school problems with a number as the answer. A 0.5B instruct model on one GPU
+# of 24 GB.
+#   vivace-train --config experiments/gsm8k_0.5b.yaml                 (DAPO)
+#   vivace-train --config experiments/gsm8k_0.5b.yaml --algo gspo     (any row of the table below)
+#
+# A step:
+#   samples     8 problems with 8 responses each
+#   trains on   the 4 with the largest reward differences: 1 of 2 in each of 4 passes
+# The run:
+#   reward      2 for the right answer, up to 1 for the format, 0.25 for a whole number
+#   trained     a LoRA adapter of rank 16 on the q, k, v and o matrices of every attention layer
+#   lr          up to its value in 10 steps, then a cosine down to 20 % of it
+# What is not set below has its default. `--print-config` shows every setting. One of the defaults
+# is clip_high, 0.2. The DAPO paper takes 0.28.
+#
+# What to expect:
+#   before      about 0 % of the test: the model does not write the <answer> tags yet
+#   after       about 43 %, measured on two RTX 4090, so with twice the responses in a step
+model_name: Qwen/Qwen2.5-0.5B-Instruct
+env_name: gsm8k
+algo_name: dapo                # the row of `algos` that is used; --algo changes it
+
+rl:
+  batch_size: 1                # problems in one pass, a forward and backward of the model
+  group_size: 8                # responses to each problem; they are compared with each other
+  grad_accum_steps: 4          # passes in one optimizer step
+  optim_epochs: 2              # optimizer steps on the same responses
+  adaptive_sampling: true      # equal rewards teach nothing: sample more problems than needed
+  oversample_factor: 2.0       # ... twice as many
+  max_new_tokens: 256          # a longer response is cut off
+  temperature: 0.7
+algos:                         # vivace/algos/policy_gradient.py explains the three losses
+  dapo:  {loss_type: dapo,  adv_type: rloo, lr: 6.0e-5, kl_coef: 0.01}
+  gspo:  {loss_type: gspo,  adv_type: rloo, lr: 6.0e-5, kl_coef: 0.01}
+  cispo: {loss_type: cispo, adv_type: rloo, lr: 6.0e-5, kl_coef: 0.01}
+
+num_steps: 200
+eval_n: -1                     # every problem of the test split
+eval_interval: 100             # steps; also before the first one and after the last one
+gpu_memory_utilization: 0.7    # vLLM's share while it generates; it sleeps while the trainer works
+vllm_max_model_len: 1024       # the longest prompt + response
+vllm_max_num_seqs: 256         # responses that vLLM writes at the same time

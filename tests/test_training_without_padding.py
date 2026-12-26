@@ -583,6 +583,18 @@ def test_a_run_says_at_its_start_which_way_it_trains(attention, setting, line, c
     assert printed == [f"  Padding:         {line}"]
 
 
+@pytest.mark.parametrize("gpus, responses", [([0], 32), ([0, 1], 64)])
+def test_a_run_says_at_its_start_how_many_responses_it_trains_on(gpus, responses, capsys):
+    """Without torchrun a recipe for two GPUs trains on one, with half of the responses."""
+    from vivace.train.trainer import TrainerConfig, _print_training_info
+
+    cfg = TrainerConfig(trainer_gpus=gpus)
+    cfg.rl = RLConfig(batch_size=1, group_size=8, grad_accum_steps=4)
+    _print_training_info(cfg, tiny_model(), [], [])
+    batch = f"1 prompts x 8 group x 4 accum x {len(gpus)} trainer GPUs = {responses} responses\n"
+    assert batch in capsys.readouterr().out
+
+
 # --- on a GPU ------------------------------------------------------------------------------------
 @pytest.mark.skipif(not (torch.cuda.is_available() and is_flash_attn_2_available()),
                     reason="needs a GPU and the flash-attn package")

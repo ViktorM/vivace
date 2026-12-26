@@ -1,0 +1,44 @@
+# Five algorithms on GSM8K with the same settings: the GSM8K part of the table in
+# docs/v1_results.md. Two GPUs of 24 GB.
+#   torchrun --nproc_per_node=2 -m vivace.scripts.train --config experiments/gsm8k_1.5b.yaml \
+#       --algo gspo --seed 7
+#
+# A step, on each of the two GPUs:
+#   samples     8 problems with 8 responses each
+#   trains on   the 4 with the largest reward differences: 1 of 2 in each of 4 passes
+# The run:
+#   reward      2 for the right answer, up to 1 for the format, 0.25 for a whole number
+#   trained     a LoRA adapter of rank 16 on the q, k, v and o matrices of every attention layer
+#   lr          up to its value in 10 steps, then a cosine down to 20 % of it
+model_name: Qwen/Qwen2.5-1.5B
+env_name: gsm8k
+algo_name: dapo
+
+rl:
+  batch_size: 1
+  group_size: 8
+  grad_accum_steps: 4
+  optim_epochs: 2
+  # A longer response is cut off. In the 15 runs of 3 September 2026 these were 64 % of the trained
+  # responses in the first 10 steps and 7 % in the last 100: the model learns to stop in time.
+  max_new_tokens: 192
+  temperature: 0.7
+# The five runs differ only in these settings. clip_high, adam_beta2 and adam_eps are the values of
+# the DAPO and the CISPO paper: RLConfig in vivace/algos/types.py says what they do.
+algos:
+  grpo:    {loss_type: grpo,    adv_type: grpo, lr: 8.0e-5, kl_coef: 0.04}
+  dr_grpo: {loss_type: dr_grpo, adv_type: rloo, lr: 8.0e-5, kl_coef: 0.0}
+  gspo:    {loss_type: gspo,    adv_type: rloo, lr: 1.0e-4, kl_coef: 0.01}
+  dapo:    {loss_type: dapo,    adv_type: rloo, lr: 8.0e-5, kl_coef: 0.01, clip_high: 0.28}
+  cispo:   {loss_type: cispo,   adv_type: rloo, lr: 6.0e-5, kl_coef: 0.01,
+            adam_beta2: 0.95, adam_eps: 1.0e-15}
+
+num_steps: 200
+eval_interval: 50
+eval_n: -1
+eval_envs: [gsm8k, math500]
+eval_max_new_tokens: [256, 1024]
+gradient_checkpointing: true
+gpu_memory_utilization: 0.65   # 0.7 ran out of memory when a desktop session held 2.4 GB
+vllm_max_model_len: 1536
+vllm_max_num_seqs: 256

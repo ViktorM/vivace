@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 3B cells for the release tables (v1 protocol, configs in v1_3b/, colo DDP on 2x4090):
+# 3B cells for the release tables (v1 protocol, recipes gsm8k_3b and math_3b, colo DDP on 2x4090):
 #   1. CISPO 3B/math x seeds 7,13,42        — replaces the README's single-seed 3B row
 #   2. gsm8k: grpo, dr_grpo, gspo, cispo x 3 seeds (seed OUTER loop) — completes the
 #      5-algo 3B/gsm8k cell next to the finished DAPO cell (dryrun-3b-gsm8k-20260901_1410_dapo)
@@ -12,7 +12,6 @@ cd "$(dirname "$0")/.."
 
 TS=$(date +%Y%m%d_%H%M)
 STATUS_LOG=/tmp/vivace_3b_cells_status.log
-CFG=vivace/configs/experiments/v1_3b
 export PYTHONUNBUFFERED=1
 
 log_status() { echo "[$(date +%H:%M:%S)] $1 exit=$2" >> "${STATUS_LOG}"; }
@@ -26,7 +25,7 @@ run_cell() {  # $1=algo  $2=env  $3=seed
     local seqs=64; [ "${env}" = math ] && seqs=32
     echo "=== $(date +%H:%M:%S) :: ${algo}_3b_${env} seed=${seed} (single GPU 0, accum 8) ==="
     .venv/bin/python -m vivace.scripts.train \
-        --config ${CFG}/${algo}_3b_${env}.yaml \
+        --config experiments/${env}_3b.yaml --algo ${algo} \
         --set "trainer_gpus=[0]" --set "rollout_gpus=[0]" \
         --set "gpu_memory_utilization=${MEM_UTIL:-0.5}" --set "vllm_max_num_seqs=${seqs}" \
         --set "rl.grad_accum_steps=8" --set "seed=${seed}" \
