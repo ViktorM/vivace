@@ -241,11 +241,13 @@ vivace has two ways, and each of them works in both modes. The default is
 
 The trainer calls vLLM and waits, so the copy needs no thread and no second
 process group. An error in vLLM's process reaches the trainer and stops the
-run. For Qwen2.5-0.5B on one RTX PRO 6000, one copy takes 9 ms.
+run. For Qwen2.5-0.5B one copy takes 10 ms on one RTX PRO 6000. Between two of
+them it takes 10 ms with LoRA and 30 ms without.
 
 The buffers are extra memory on vLLM's GPU. With LoRA on the attention layers
 of a 1.5B model they take about 0.3 GB. Without LoRA they are a second copy of
-the whole model.
+the whole model. With two GPUs the trainer opens vLLM's GPU for this, and that
+takes 0.6 GB more there.
 
 The other way is `weight_sync_method: disk`, for LoRA only. The trainer saves
 the adapter to a folder of its own in `/dev/shm`, and vLLM adds it to its own

@@ -13,18 +13,18 @@
 # - Net: 8 × 8 × 1 = 64 trajectories per gradient step (2× the desktop's 32);
 #   also the first cluster-scale test of the "small batch is the cause"
 #   hypothesis for the step-200 collapse pattern.
-# - gradient_checkpointing ON — bs=8 × max_new=1024 peaks ~78 GB on the trainer
-#   GPU without it, no room for the SiLU forward spike; GC brings peak to ~52 GB
-#   at ~30% slower steps. The only way bs=8 at max=1024 fits on 80GB.
-# - gpu_memory_utilization: 0.80 — the rollout GPU is vLLM's alone: ~64 GB pool
-#   (weights ~3 GB, rest KV). Colocated configs use 0.7 and rely on vLLM sleep.
+# - gradient_checkpointing ON — without it the 64 responses do not fit on 80GB.
+#   With it five steps peaked at 28 to 34 GB (25 December 2026, responses of 370
+#   to 460 tokens on average). Longer responses take more.
+# - gpu_memory_utilization: 0.80 — the trainer needs less than 1 GB of the rollout
+#   GPU. ~64 GB pool (weights ~3 GB, rest KV). Colocated configs use 0.7 and rely
+#   on vLLM sleep.
 # - vllm_max_num_seqs: 256 — rollout bursts (8×8×2.0 = 128 concurrent) and
 #   full-set eval generation never serialize.
 # - eval_batch_size: 128 — eval runs through vLLM; same headroom applies.
 #
-# Verify GPU memory utilization (runpod_quickstart.md, "Verify GPU memory
-# utilization") and bump batch_size / group_size further if either GPU has
-# significant headroom.
+# For more trajectories per step raise grad_accum_steps. A larger batch_size needs
+# more memory in proportion (runpod_quickstart.md, "Verify GPU memory utilization").
 model_name: Qwen/Qwen2.5-1.5B
 env_name: math
 eval_envs:
