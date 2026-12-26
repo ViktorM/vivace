@@ -9,7 +9,7 @@ import pytest
 from tests.cpu_process import errors_until_all_have_ended, killed, terminated
 
 STAND_IN = r"""
-import importlib, multiprocessing, sys, time, types
+import importlib, multiprocessing, os, sys, time, types
 
 
 def engine(pipe, extension):
@@ -20,12 +20,20 @@ def engine(pipe, extension):
         pipe.send(getattr(worker, pipe.recv())())
 
 
+def leader(*its_worker):
+    '''With several GPUs vLLM has this process too. It starts the workers, and no call reaches it.'''
+    multiprocessing.get_context("fork").Process(target=engine, args=its_worker).start()
+    time.sleep(1000)
+
+
 class LLM:
-    def __init__(self, worker_extension_cls="builtins.object", **settings):
+    def __init__(self, worker_extension_cls="builtins.object", tensor_parallel_size=1, **settings):
         self.pipe, its_end = multiprocessing.Pipe()
+        leads = os.environ.get("VLLM_ENABLE_V1_MULTIPROCESSING", "1") == "1"
+        first = leader if tensor_parallel_size > 1 and leads else engine
         start = multiprocessing.get_context("fork").Process
         # A daemon does not keep a program alive that stops with an error. A killed one leaves it.
-        start(target=engine, args=(its_end, worker_extension_cls), daemon=True).start()
+        start(target=first, args=(its_end, worker_extension_cls), daemon=first is engine).start()
 
     def collective_rpc(self, method):
         self.pipe.send(method)
@@ -69,8 +77,11 @@ transformers.AutoTokenizer.from_pretrained = lambda name: lambda texts: {"input_
 main(["--model", "none", "--sets", "math500"])
 """
 
+SCORING_ON_TWO_GPUS = SCORING.replace('"math500"])', '"math500", "--tensor-parallel", "2"])')
+
 
 @pytest.mark.parametrize("stop", [killed, terminated])
-@pytest.mark.parametrize("program", [TRAINING, SCORING], ids=["vivace-train", "vivace-eval"])
+@pytest.mark.parametrize("program", [TRAINING, SCORING, SCORING_ON_TWO_GPUS],
+                         ids=["vivace-train", "vivace-eval", "vivace-eval on two GPUs"])
 def test_vllm_ends_with_the_run(program, stop):
     errors_until_all_have_ended(program, stop)
