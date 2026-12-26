@@ -1,5 +1,5 @@
 # GSM8K with every weight trained, without an adapter. A 0.5B model on two GPUs of 24 GB: the
-# trainer on GPU 0, vLLM on GPU 1. This recipe has not been run yet.
+# trainer on GPU 0, vLLM on GPU 1. So far it has only run for 5 of its 200 steps.
 #   vivace-train --config experiments/gsm8k_0.5b_all_weights.yaml
 #
 # A step:
@@ -36,4 +36,5 @@ rl:
 num_steps: 200
 eval_n: 500
 eval_interval: 50
+gradient_checkpointing: true   # without it the trainer needs more than 24 GB
 gpu_memory_utilization: 0.7    # the new weights arrive beside vLLM's share, and they are large
