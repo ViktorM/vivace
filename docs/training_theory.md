@@ -91,13 +91,14 @@ The shipped values of `gpu_memory_utilization` are:
   desktop took 2.4 GB.
 - 0.42 for 3B colocated with DDP. While vLLM is awake, 5.8 GB of weights sit in both the trainer and vLLM. At
   0.5 the run went out of memory at `wake_up` on the GPU that also held the desktop.
-- 0.8 for every disaggregated yaml.
+- 0.8 for the disaggregated yamls, and 0.7 where every weight is trained: the new weights arrive beside vLLM's
+  share.
 
 Two more rules apply:
 
 - Never set `expandable_segments` in colocated mode. It breaks the CUDA memory pools of sleep mode (PyTorch
   #147851).
-- 1.5B on MATH with 24 GB also needs `gradient_checkpointing: true`.
+- On 24 GB, 1.5B on MATH and 0.5B with every weight trained also need `gradient_checkpointing: true`.
 
 ## Pitfalls when constructing vLLM
 
