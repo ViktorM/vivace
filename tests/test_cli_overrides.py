@@ -86,18 +86,15 @@ def test_flags_are_set_with_another_name_and_set_wins():
     assert set(FLAGS.values()) - {"algo_name"} <= set(FIELD_TYPES), "a flag without a setting"
 
 
-@pytest.mark.parametrize("path, changes, expected", [
-    (COLO, [], {"VLLM_ALLOW_INSECURE_SERIALIZATION": "1"}),
-    (COLO, ["weight_sync_method=disk"], {}),
-    (DISAGG, [], {"VLLM_ALLOW_INSECURE_SERIALIZATION": "1",
-                  "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}),
+@pytest.mark.parametrize("path, expected", [
+    (COLO, {}),
+    (DISAGG, {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}),
 ])
-def test_the_environment_follows_the_mode_and_the_weight_copy(monkeypatch, path, changes, expected):
+def test_the_environment_follows_the_mode(monkeypatch, path, expected):
     """Expandable segments help a trainer that is alone on its GPU. A colocated vLLM cannot sleep
-    with them. And vLLM has to be told that it may take Python functions: ipc and nccl send some,
-    disk does not.
+    with them.
     """
-    cfg = load_config(path, changes)
+    cfg = load_config(path)
     monkeypatch.setattr(os, "environ", {})
     set_environment(cfg)
     assert os.environ == expected
@@ -112,7 +109,7 @@ def test_reading_settings_does_not_import_torch():
 
 @pytest.mark.parametrize("change, named", [
     ("mode=disagg", "mode"),
-    ("weight_sync_method=nccl", "weight_sync_method"),      # needs two GPUs
+    ("weight_sync_method=dsk", "weight_sync_method"),
     ("tensor_parallel_size=2", "tensor_parallel_size"),
     ("rollout_gpus=[1]", "rollout_gpus"),                   # colocated is one GPU
     ("trainer_gpus=[0, 1]", "rollout GPU"),
@@ -175,6 +172,11 @@ def test_disk_copies_the_adapter_so_there_must_be_one():
     with pytest.raises(ValueError, match="without LoRA"):
         _cfg(*full)
     assert not _cfg(*full, "use_vllm=false").use_lora       # nothing is copied then
+
+
+@pytest.mark.parametrize("older_name", ["ipc", "nccl"])
+def test_older_recipes_get_the_copy_through_shared_memory(older_name):
+    assert _cfg(f"weight_sync_method={older_name}").weight_sync_method == "shared"
 
 
 def test_set_reaches_into_a_block_also_when_the_recipe_does_not_have_it():
@@ -293,16 +295,16 @@ def test_an_empty_recipe_has_the_defaults(write_recipe):
     assert load_config(write_recipe("# nothing differs from the defaults\n")).rl == RLConfig()
 
 
-def test_gpus_and_weight_copy_follow_the_mode_and_the_processes(write_recipe, monkeypatch):
+def test_the_gpus_follow_the_mode_and_the_processes(write_recipe, monkeypatch):
     recipe = write_recipe("num_steps: 1\n")
     monkeypatch.setenv("WORLD_SIZE", "2")                   # as torchrun --nproc_per_node=2 does
 
     def chosen(*changes):
         cfg = load_config(recipe, changes)
-        return cfg.trainer_gpus, cfg.rollout_gpus, cfg.weight_sync_method
+        return cfg.trainer_gpus, cfg.rollout_gpus
 
-    assert chosen() == ([0, 1], [0, 1], "ipc")
-    assert chosen("mode=disaggregated") == ([0, 1], [2, 3], "nccl")
+    assert chosen() == ([0, 1], [0, 1])
+    assert chosen("mode=disaggregated") == ([0, 1], [2, 3])
     with pytest.raises(ValueError, match="nproc_per_node=1"):
         load_config(recipe, ["trainer_gpus=[0]", "rollout_gpus=[0]"])
 

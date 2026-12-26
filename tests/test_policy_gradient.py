@@ -229,55 +229,6 @@ def test_rl_step_fills_old_logp_and_ratio_is_one_on_first_epoch():
     assert metrics["clip_frac"] == 0.0
 
 
-def test_build_param_specs_lora_filter_keeps_only_target_weights():
-    """LoRA sync filter: fused qkv weight + o_proj weight survive; biases,
-    embeddings, and the (untargeted) MLP group are dropped on both paths."""
-    import torch.nn as nn
-    from vivace.utils.weight_sync import build_param_specs
-
-    class _Attn(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.q_proj = nn.Linear(8, 8, bias=True)
-            self.k_proj = nn.Linear(8, 4, bias=True)
-            self.v_proj = nn.Linear(8, 4, bias=True)
-            self.o_proj = nn.Linear(8, 8, bias=False)
-
-    class _Mlp(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.gate_proj = nn.Linear(8, 16, bias=False)
-            self.up_proj = nn.Linear(8, 16, bias=False)
-            self.down_proj = nn.Linear(16, 8, bias=False)
-
-    class _Layer(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.self_attn = _Attn()
-            self.mlp = _Mlp()
-
-    class _Model(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.embed_tokens = nn.Embedding(11, 8)
-            self.layers = nn.ModuleList([_Layer()])
-
-    model = _Model()
-    targets = ("q_proj", "k_proj", "v_proj", "o_proj")
-
-    def lora_filter(name, _p):
-        return any(name.endswith(f".{t}.weight") for t in targets)
-
-    specs, fusion_map = build_param_specs(model, filter_fn=lora_filter, fuse=True)
-    names = sorted(s.name for s in specs)
-    assert names == ["layers.0.self_attn.o_proj.weight",
-                     "layers.0.self_attn.qkv_proj.weight"]
-    assert "layers.0.self_attn.qkv_proj.weight" in fusion_map
-    # unfiltered still ships everything (full-FT path unchanged)
-    specs_all, _ = build_param_specs(model, fuse=True)
-    assert len(specs_all) > 2
-
-
 def test_math_correct_batch_matches_singles_and_preserves_order():
     from vivace.rewards import _math_correct, math_correct_batch
     gts = ["72", "\\frac{1}{2}", "", "\\sqrt{12}", "5"]

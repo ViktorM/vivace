@@ -104,18 +104,18 @@ Two more rules apply:
 
 The worker builds the vLLM engine with these settings, for these reasons:
 
-- **CUDA graphs stay on.** `enforce_eager` defaults to False. Level-1 sleep and the in-place IPC or NCCL sync
+- **CUDA graphs stay on.** `enforce_eager` defaults to False. Level-1 sleep and the in-place weight copy
   keep virtual addresses stable, so the graphs survive both.
-- **Dtypes match exactly across trainer and vLLM** (bf16 by default). A mixed dtype makes the in-place weight
-  copy fail in mid-broadcast.
+- **Dtypes match across trainer and vLLM** (bf16 by default). Otherwise vLLM would sample from weights that were
+  rounded once more.
 - **The engine's GPU is set through `CUDA_VISIBLE_DEVICES`.** vLLM starts an `EngineCore` subprocess that
   inherits this variable when it is spawned. `torch.cuda.set_device()` does not propagate to it. The worker
   therefore sets the variable (physical ids) around `LLM()`.
 - **torchrun's variables are hidden for the same window.** The worker pops
   `RANK/LOCAL_RANK/WORLD_SIZE/MASTER_*`, because the EngineCore otherwise tries torchrun's TCPStore.
-- **`enable_lora=True` only on the disk-sync path.** NCCL and IPC ship merged base weights (base plus LoRA
-  update). `enable_lora` re-parents vLLM's linear weights under `.base_layer.weight`, which breaks the name
-  matching of the broadcast spec.
+- **`enable_lora=True` only on the disk-sync path.** Otherwise vLLM gets merged weights (base plus LoRA update)
+  and needs no adapter. `enable_lora` re-parents its linear weights under `.base_layer.weight`, and the names of
+  the merged weights would not fit.
 - **`logprobs_mode="processed_logprobs"`.** The vLLM v1 default, `raw_logprobs`, ignores temperature, while
   `compute_token_logprobs` uses `logits/T`.
 
@@ -135,7 +135,7 @@ self._current_lora = LoRARequest(f"adapter-{n}", lora_int_id=n, lora_path=adapte
 vLLM caches adapters by `lora_int_id`. The id must be incremented on every sync. Otherwise vLLM silently
 serves the stale adapter, and training looks broken for no reason.
 
-This path always works but is slow, about 300-500 ms per sync. Move to IPC or NCCL when performance matters.
+This path always works but is slow, about 300-500 ms per sync. The default stays in GPU memory.
 
 ## Why vLLM sleeps and wakes in colocated mode
 
@@ -178,8 +178,8 @@ so on, and export them as environment variables.
 call `dist.broadcast`, `dist.all_reduce` and `dist.barrier` work. Each NCCL communicator costs some hundreds
 of MB of GPU memory per device, so do not create subgroups without a reason.
 
-Weight sync does not use the default `torch.distributed` group. It uses a separate `StatelessProcessGroup`
-(Pattern A). [`weight_sync_approaches.md`](weight_sync_approaches.md) explains why.
+Weight sync does not use this group, because vLLM's process is not one of the ranks. See
+[`weight_sync_approaches.md`](weight_sync_approaches.md).
 
 ## DDP or FSDP
 
@@ -198,12 +198,12 @@ vivace targets DDP first, because Qwen2.5 0.5B–1.5B fit easily, and graduates 
 
 ### What FSDP changes for weight sync
 
-An FSDP trainer holds sharded parameters. Before it broadcasts them to vLLM, it must gather them:
+An FSDP trainer holds sharded parameters. Before it copies them into the buffers for vLLM, it must gather them:
 
 ```python
 with FSDP.summon_full_params(model, writeback=False):
     # named_parameters() now yields unsharded views
-    sender_broadcast_loop(...)
+    fill_merged_buffers(model, buffers)
 ```
 
 DDP does not need this, because each rank has the full parameters.

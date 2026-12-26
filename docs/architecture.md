@@ -36,8 +36,8 @@ torchrun (--nproc_per_node=N)
 ```
 
 `WORLD_SIZE`, the environment variable set by torchrun, is just the number of trainer ranks. Weight sync, the
-copy of the trainer's updated weights into vLLM over NCCL or CUDA IPC, runs only from trainer rank N to its
-own EngineCore subprocess.
+copy of the trainer's updated weights into vLLM, runs only from trainer rank N to its own EngineCore
+subprocess.
 
 ## How vivace starts vLLM
 
@@ -72,7 +72,7 @@ trainer trains.
 
 | framework | architecture | rollout backend | weight sync | async generation | notes |
 |---|---|---|---|---|---|
-| **vivace** | single-controller, vLLM as child subprocess | vLLM | NCCL / CUDA IPC / disk | no (sync per step) | Minimal. One trainer process per DDP rank, and each owns its vLLM. |
+| **vivace** | single-controller, vLLM as child subprocess | vLLM | CUDA IPC / disk | no (sync per step) | Minimal. One trainer process per DDP rank, and each owns its vLLM. |
 | **TRL** ([huggingface/trl](https://github.com/huggingface/trl)) | single-controller, vLLM colocated or as separate server | vLLM | direct or HTTP | partial | The mainstream HF integration. Supports GRPO, DPO and PPO. |
 | **OpenRLHF** ([OpenRLHF/OpenRLHF](https://github.com/OpenRLHF/OpenRLHF)) | Ray actors (trainer, rollout, ref and critic are separate) | vLLM | NCCL via Ray | yes (async RLHF) | Ray and DeepSpeed. Mature, and popular for models above 70B. |
 | **veRL / HybridFlow** ([verl-project/verl](https://github.com/verl-project/verl)) | Ray actors with named resource pools, hybrid controller | vLLM | NCCL | yes | By ByteDance. It powered DAPO. Resource pools per role. |
@@ -166,16 +166,14 @@ Two paths were considered. Path A needs less rewiring than path B.
 
 - The loss math, which already handles off-policy data through the IS clip.
 - The reward, the dataset and the optimizer.
-- The colocated IPC path (trainer and vLLM on one GPU). Async matters only in disaggregated mode (separate
-  GPUs).
+- The colocated mode (trainer and vLLM on one GPU). Async matters only in disaggregated mode (separate GPUs).
 - The KL anchor (the KL penalty toward the reference model). Rollout staleness does not affect it.
 
 ### Open risks to check before committing
 
-1. **NCCL weight broadcast during an active rollout.** It is untested whether the weight-sync broadcast can
-   run while vLLM is in the middle of `generate()` on the receiving GPUs. Run a half-day smoke test on 1.5B
-   before sinking time into the trainer refactor. If vLLM holds CUDA streams in a way that blocks the
-   broadcast, the design needs a barrier.
+1. **A weight copy during an active rollout.** It is untested whether the weight copy can run while vLLM is in
+   the middle of `generate()`. Run a half-day smoke test on 1.5B before sinking time into the trainer
+   refactor. If vLLM holds CUDA streams in a way that blocks the copy, the design needs a barrier.
 2. **Invalidation of vLLM's prefix cache on weight updates.** Async helps only if the rollout does not
    prefill again on every weight push. Verify that the cache lifecycle works with continuous LoRA weight
    updates.
@@ -191,7 +189,7 @@ Two paths were considered. Path A needs less rewiring than path B.
 
 ### Suggested order of work for v1.1
 
-1. Smoke-test the NCCL broadcast during `generate()` (half a day).
+1. Smoke-test the weight copy during `generate()` (half a day).
 2. Implement path A (about 1 week).
 3. Validate async against sync for correctness at 1.5B, 200 steps and 3 seeds (half a day).
 4. Sweep the disaggregated throughput on 4×H200, at 1.5B and 7B (about 1 day of GPU time).

@@ -22,7 +22,7 @@ from vivace.envs.math import SETS
 _PACKAGES = ("vivace", "torch", "vllm", "transformers", "peft", "accelerate", "datasets",
              "tokenizers", "flash-attn", "math-verify", "fastokens", "numpy", "wandb")
 _ENV_KEYS = ("CUDA_VISIBLE_DEVICES", "PYTORCH_CUDA_ALLOC_CONF", "WORLD_SIZE",
-             "VLLM_USE_FASTOKENS", "VLLM_ALLOW_INSECURE_SERIALIZATION", "VLLM_LOGGING_LEVEL")
+             "VLLM_USE_FASTOKENS", "VLLM_LOGGING_LEVEL")
 
 
 def _git(*args: str) -> str | None:

@@ -36,7 +36,7 @@ eval_use_vllm: true
 max_prompt_tokens: 512
 checkpoint_interval: 100
 run_dir: runs/dapo_math_1.5b_disagg_E4_base_model
-weight_sync_method: nccl          # disaggregated default; LoRA NCCL via merge-broadcast-unmerge
+weight_sync_method: nccl
 seed: 42
 rl:
   # Match the 0.5B colo config so the comparison isolates {model size + max_new_tokens + topology}.

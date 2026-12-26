@@ -265,6 +265,4 @@ def generate(self, prompt_token_ids: list[list[int]], *,
 ```
 
 The construction of `full_ids` would then move into the worker or a shared
-helper. This has low priority, for two reasons. The raw-output access is three
-lines. And `verify_weights_match` reads `outputs[0].outputs[0].logprobs`, so
-the raw return value has a second caller.
+helper. This has low priority: the raw-output access is three lines.

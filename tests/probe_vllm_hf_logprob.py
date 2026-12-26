@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> None:
     print("=" * 60)
     # Two thresholds:
     #  - Per-T absolute floor: bf16 noise between vLLM fused kernels and HF separate
-    #    kernels. ~0.1-0.3 in practice (cf. test_weight_sync step-1 baseline ~0.11).
+    #    kernels. ~0.1-0.3 in practice.
     #  - Cross-T scaling check: a semantic bug (vLLM ignoring temperature) makes
     #    max|Δ| scale ~linearly with (1/T - 1). bf16 noise stays roughly constant.
     BF16_FLOOR = 0.5

@@ -42,11 +42,11 @@ is the expensive mistake. Everything below is a one-day punch list that changes 
    (Note of 2026-12-21: `uv.lock` now has vLLM 0.32.0, torch 2.13.0, transformers 5.19.0 and peft 0.22.0.)
    Validate it on a GPU before the first re-run, with these checks:
    - `tools/vllm_upgrade_smoke.py` (a local script, not in this repository)
-   - tests/test_weight_sync.py --method disk|nccl
+   - tests/test_weight_sync.py, on one GPU and on two
    - a colocated run of twenty steps
    - a DDP run with two ranks
    - tests/probe_vllm_hf_logprob.py (logprobs_mode is still "processed")
-   - one cycle of sleep, wake, sync and generate with `verify_weights_match`
+   - one cycle of sleep, wake, sync and generate
 
    peft 0.20 may change the bf16 merge path, so re-check the drift probe.
 2. **Reward definition, frozen.** Three fixes move the reward scale, so they land before tier 1, not after:

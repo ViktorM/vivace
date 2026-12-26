@@ -409,7 +409,7 @@ what is healthy and what is not.
 
 | GPU | What you want to see | What is bad |
 |---|---|---|
-| **GPU 0 (trainer)** | 50–70 GB used (out of 80) at the peak of the train phase, and a drop to ~30 GB between steps. | Stuck at 78–80 GB: there is a risk of OOM, so reduce the batch. Under 30 GB: the GPU is under-used, so raise `batch_size`. |
+| **GPU 0 (trainer)** | 27–38 GB used (out of 80) at the peak of the train phase, and a drop to ~4 GB between steps. Longer responses take more. | Over 75 GB: there is a risk of OOM, so reduce the batch. |
 | **GPU 1 (vLLM rollout)** | 64 GB used all the time. This is 0.8 × 80 GB, which vLLM reserves in advance. The **actual KV usage** is not visible here. | Nothing can be read here, because the 64 GB reservation is always shown. See below for the real KV utilization. |
 
 The trainer's GPU is the one to watch in nvidia-smi. vLLM allocates its whole
@@ -420,26 +420,23 @@ budget once at startup, so its nvidia-smi number is misleading.
 vivace prints the state of the trainer's memory allocator on every log line:
 
 ```
-[cispo/rloo LoRA r=16 ...] Step 0050 | ... | 1525 tok/s 19s/step | 1395s
-    alive=100.0% spread_mean=2.475 ... mem_alloc=4.89G mem_res=4.95G mem_peak=12.50G
+[cispo/rloo LoRA r=16 ...] Step 0003 | ... | 5407 tok/s 10.4s/step | 46s
+    alive=50.0% spread_mean=1.045 ... mem_alloc=3.23G mem_res=3.27G mem_peak=33.73G
 ```
 
-- `mem_alloc` is the memory of the PyTorch tensors in use now (~5 GB at idle
-  for 1.5B).
+- `mem_alloc` is the memory of the PyTorch tensors in use now (~3 GB between
+  the steps for 1.5B).
 - `mem_res` is the pool that PyTorch's allocator has reserved.
 - `mem_peak` is the peak since the last reset, that is between the previous
   step and this one. This is the number to watch.
 
-**`mem_peak` should land in the 50–70 GB range during the forward and backward
-pass** on an 80 GB card. `cispo_2x80GB.yaml` (batch size 8, group size 8, at
-most 1024 new tokens) peaks at ~52 GB with gradient checkpointing (GC) on and
-at ~78 GB without it. What to do with the number:
-
-- If you see 25–35 GB consistently, the trainer is under-used. Raise
-  `batch_size` or `group_size`.
-- If you see 75+ GB or hit OOM, reduce `batch_size`. GC is already on in the
-  disaggregated config. The colocated configs run with GC off, so switch it on
-  there first.
+**`mem_peak` depends on the length of the responses.** `cispo_2x80GB.yaml`
+(batch size 8, group size 8, at most 1024 new tokens, gradient checkpointing
+on) reached 28 to 34 GB in five steps on 25 December 2026. Its responses had
+370 to 460 tokens on average. Longer responses take more, so the number can
+rise during a run. If it comes near 75 GB, or the run ends with OOM, reduce
+`batch_size`. The colocated recipe of this page, `math_1.5b_80gb.yaml`, runs
+without gradient checkpointing, so switch it on there first.
 
 ### Check how much of its KV cache vLLM really uses
 
@@ -474,20 +471,21 @@ things:
 
 - Raise `vllm_max_num_seqs`, for more concurrency at the same context length.
 - Raise `vllm_max_model_len`, for longer sequences (math, AIME).
-- Raise `group_size` or `batch_size` on the trainer's side, for more rollout
-  demand.
+- Raise `grad_accum_steps` on the trainer's side, for more rollout demand.
 
 If it stays at 95% or more, vLLM is the bottleneck. The easiest fix is a
 bigger `gpu_memory_utilization`. It is 0.8 now and can go to 0.9 on a
-dedicated rollout GPU, because nothing else uses that card.
+dedicated rollout GPU, because with LoRA the trainer needs less than 1 GB of
+that card.
 
 ### Rule of thumb for the first run
 
 Run a 10-step smoke test. Watch `mem_peak` (trainer) and the KV cache usage of
-vLLM (see above). Decide from those numbers whether the next run should
-raise the batch size further. The current configs (64 trajectories per step
-disaggregated, 128 colocated) are conservative starting points that assume
-~50% utilization. You will likely have room on both sides to go to 192 or 256.
+vLLM (see above). Decide from those numbers whether the next run should have
+more trajectories per step than now (64 disaggregated, 128 colocated). Raise
+`grad_accum_steps` for that: it costs time, but no memory on the trainer. A
+larger `batch_size` needs more memory in proportion, because more responses go
+through the model at once.
 
 ## Monitor the run and shut the pod down
 
@@ -540,7 +538,6 @@ Each entry names a failure and says what to do.
   wake to hold this off. Never set
   `PYTORCH_CUDA_ALLOC_CONF=expandable_segments` in colocated mode, because it
   breaks vLLM sleep.
-- **NCCL timeout on weight sync.** Weight sync is the copy of the trained
-  weights from the trainer to vLLM. Check that both `trainer_gpus` and
-  `rollout_gpus` are on the same node. Multi-node NCCL needs additional set-up
-  (Phase 4).
+- **An error at the first weight sync.** Weight sync is the copy of the trained
+  weights from the trainer to vLLM. It goes through shared GPU memory, so
+  `trainer_gpus` and `rollout_gpus` must be on the same node.

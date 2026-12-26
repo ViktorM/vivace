@@ -22,7 +22,7 @@ Each turn sends the *full* prompt + concatenated prior turns as a fresh
 `llm.generate()`. vLLM's prefix caching amortizes most of the cost but
 tool-output tokens are re-prefilled per call.
 - Pros: simplest to implement; no vLLM API extension; trivially
-  compatible with the existing weight-sync path (NCCL / IPC) since the
+  compatible with the existing weight-sync path since the
   engine is reset between turns from the caller's POV; works today on
   vLLM 0.22 unchanged.
 - Cons: each turn pays a re-prefill on freshly-injected tool outputs;

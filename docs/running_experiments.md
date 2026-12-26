@@ -86,22 +86,17 @@ CLI flags are easier when you want them in your shell history.
 
 ## Choose the weight sync method
 
-Weight sync copies the trainer's new weights into vLLM after each step. Without a flag it is `ipc` in
-colocated mode and `nccl` in disaggregated mode. Colocated means the trainer and vLLM share a GPU.
-Disaggregated means they have separate GPUs.
+Weight sync copies the trainer's new weights into vLLM after each step. The default, `shared`, goes through
+GPU memory that both processes see, on one GPU and on two. A run with LoRA can send its adapter through a
+folder instead, which is slower:
 
 ```bash
---weight-sync-method ipc                          # same-GPU CUDA-IPC aliasing; colocated only
---weight-sync-method nccl                         # disaggregated only
 --weight-sync-method disk                         # LoRA only, either mode; /dev/shm by default
 --weight-sync-method disk --weight-sync-disk-path "$RUN_DIR/adapter"   # disk on NVMe
 ```
 
-At startup the trainer prints which path actually ran:
-
-- `[trainer init] IPC weight sync ready: N params`
-- `[trainer init] NCCL weight sync ready: N params`
-- `[disk-sync] adapter path: /dev/shm/...` or `<run_dir>/adapter`
+At startup the trainer then prints the folder: `[disk-sync] adapter path: /dev/shm/...`. Older recipes say
+`weight_sync_method: ipc` or `nccl`. Both now mean `shared`.
 
 ## Compare runs
 

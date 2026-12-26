@@ -6,9 +6,8 @@ Env vars required (set automatically by `torchrun`):
 When these are absent (single-process dev), helpers return sensible defaults
 (rank=0, world_size=1) without touching torch.distributed.
 
-NCCL weight sync to the vLLM worker lives in `vivace/utils/weight_sync.py`
-and uses a separate `StatelessProcessGroup`: vLLM's EngineCore is a subprocess,
-not a torchrun rank, so each DDP rank pairs with its own worker over a 2-rank comm.
+vLLM's processes are not part of the group: every rank has its own engine
+(vivace/rollout/vllm_worker.py).
 """
 
 from __future__ import annotations

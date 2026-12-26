@@ -1,155 +1,161 @@
-"""Validate weight sync (disk or NCCL) end-to-end via verify_weights_match.
+"""The weight copy on real GPUs: vLLM must hold exactly the trainer's weights.
 
-Three-step protocol:
-  1. Fresh Trainer — both sides should agree by construction (same checkpoint,
-     LoRA B is zero-initialized so the adapter contributes nothing yet).
-  2. Perturb trainer weights — they should disagree now.
-  3. Call trainer.sync_weights() — they should agree again.
+A script, not collected by pytest. The trainer and vLLM on one GPU, then on two:
 
-Passing all three means the configured sync backend correctly propagates
-weights from trainer to vLLM. A failure in step 2 means the perturbation
-wasn't large enough to be detectable (increase --perturb-scale). A failure
-in step 3 means the sync backend is broken.
+    CUDA_VISIBLE_DEVICES=0   python -m tests.test_weight_sync --model <model>
+    CUDA_VISIBLE_DEVICES=0,1 python -m tests.test_weight_sync --model <model> --sampler 1
 
-Usage:
-    .venv/bin/python -m tests.test_weight_sync \\
-        --config vivace/configs/experiments/dapo_gsm8k_1.5b_profiling.yaml \\
-        --method disk
+<model> is a name on the Hub or a folder. Start the script in the folder of the code that it should
+test. It prints which package it has found there.
 
-    .venv/bin/python -m tests.test_weight_sync \\
-        --config vivace/configs/experiments/dapo_gsm8k_1.5b_profiling.yaml \\
-        --method nccl
+vLLM can compute SHA-256 checksums of its parameters. They are compared with those of the weights
+that the trainer merged. No run is needed: the adapter is random. With two GPUs the allocator is set
+as the launcher sets it for `mode: disaggregated`.
 """
 
-from __future__ import annotations
-
 import argparse
+import hashlib
 import os
 import sys
+import time
 
-from vivace.config import load_config
-from vivace.scripts.train import set_environment
-
-
-def parse_args(argv: list[str]) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="vivace-test-weight-sync")
-    p.add_argument("--config", required=True, help="path to YAML config (mode must be disaggregated)")
-    p.add_argument("--method", choices=["disk", "nccl"], required=True,
-                   help="weight sync backend under test — overrides config value")
-    p.add_argument("--perturb-scale", type=float, default=0.01,
-                   help="std of gaussian noise added to trainable params in step 2. "
-                        "Needs to be large enough for step 2 to detect disagreement "
-                        "(top_1_match becomes False), but small enough that step 3 "
-                        "after sync doesn't hit HF↔vLLM implementation numerics "
-                        "(different attn kernels, rotary, RMSNorm) that amplify on "
-                        "ill-conditioned post-perturbation models. 0.01 works for "
-                        "Qwen2.5-0.5B full FT; tune per model/setup.")
-    p.add_argument("--test-prompt", type=str, default="The capital of France is",
-                   help="prompt used for the forward-pass comparison in verify_weights_match")
-    return p.parse_args(argv)
+# vLLM keeps these weights as one, under a name of its own.
+FUSED = {
+    "qkv_proj": ("q_proj", "k_proj", "v_proj"),
+    "gate_up_proj": ("gate_proj", "up_proj"),
+}
 
 
-def _disable_wandb() -> None:
-    """Trainer() calls init_wandb; disable it so diagnostics don't prompt for login or pollute run history."""
-    os.environ.setdefault("WANDB_MODE", "disabled")
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--model", required=True)
+    p.add_argument("--trainer", type=int, default=0)
+    p.add_argument("--sampler", type=int, default=0)
+    p.add_argument("--all-weights", action="store_true", help="as in a run without LoRA")
+    a = p.parse_args()
+    colocated = a.trainer == a.sampler
+    if not colocated:
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-
-def _print_result(label: str, result: dict) -> None:
-    print(f"  {label}: ok={result['ok']}  "
-          f"top_1_match={result['top_1_match']}  "
-          f"top_5={result['top_5_agreement']:.2f}  "
-          f"top_k={result['top_k_agreement']:.2f}  "
-          f"max_diff={result['max_logprob_diff']:.4g}")
-    print(f"    trainer_topk: {result['trainer_topk'][:5]}")
-    print(f"    vllm_topk:    {result['vllm_topk'][:5]}")
-
-
-def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv if argv is not None else sys.argv[1:])
-
-    # Don't actually train — keep the run light. Disable periodic eval and profiling too.
-    cfg = load_config(args.config, [f"weight_sync_method={args.method}", "num_steps=1",
-                                    "eval_interval=0", "profiling=null"])
-    # Do NOT silently change mode — a colocated config makes sync_weights a no-op
-    # and the test would falsely fail.
-    if cfg.mode != "disaggregated":
-        print(f"ERROR: test requires mode=disaggregated in the config "
-              f"(got {cfg.mode!r}). In colocated mode sync_weights "
-              f"is a no-op and the test can't distinguish working from broken.",
-              file=sys.stderr)
-        sys.exit(2)
-
-    set_environment(cfg)      # as a run does
-    _disable_wandb()
-
-    # Import after env var is set so the vLLM subprocess inherits it.
     import torch
-    from vivace.train.trainer import Trainer
-    from vivace.utils.weight_sync import verify_weights_match
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModelForCausalLM
 
-    print(f"[test] building trainer (weight_sync_method={cfg.weight_sync_method})")
-    trainer = Trainer(cfg)
+    torch.cuda.init()  # before vLLM's start, which hides the other GPUs for a moment
+    import vivace
+    from vivace.rollout.vllm_worker import VLLMRolloutWorker
+    from vivace.utils.weight_sync import allocate_merged_buffers, fill_merged_buffers
 
-    kwargs = dict(
-        trainer_model=trainer.model,
-        vllm_worker=trainer.rollout_worker,
-        tokenizer=trainer.tokenizer,
-        test_prompt=args.test_prompt,
+    print(f"testing {os.path.dirname(vivace.__file__)}")
+    worker = VLLMRolloutWorker(
+        a.model,
+        gpu_ids=[a.sampler],
+        colocated=colocated,
+        gpu_memory_utilization=0.35,
+        max_model_len=2048,
     )
+    torch.cuda.set_device(a.trainer)
+    model = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.bfloat16)
+    model = model.to(f"cuda:{a.trainer}")
+    if not a.all_weights:
+        targets = ["q_proj", "k_proj", "v_proj", "o_proj"]
+        model = get_peft_model(model, LoraConfig(r=16, lora_alpha=32, target_modules=targets))
+    moving = [p for n, p in model.named_parameters() if ".lora_B." in n] or list(model.parameters())
+    before = [p.detach().clone() for p in moving]
+    buffers = allocate_merged_buffers(model, f"cuda:{a.sampler}")
+    worker.connect_trainer(buffers)
 
-    print("\n[step 1] fresh trainer vs fresh vLLM — expect AGREE")
-    r1 = verify_weights_match(**kwargs)
-    _print_result("result", r1)
+    def in_vllm() -> dict[str, str]:
+        """The checksum of every weight of vLLM. It puts "dp0:pp0:...:" before every name."""
+        sums = worker.llm.collective_rpc("compute_weight_checksums")[0]
+        return {name.split(":")[-1]: digest for name, digest in sums.items()}
 
-    print(f"\n[step 2] perturbing trainable params with gaussian noise (scale={args.perturb_scale}) — expect DISAGREE")
-    with torch.no_grad():
-        for p in trainer.model.parameters():
-            if p.requires_grad:
-                p.data.add_(torch.randn_like(p) * args.perturb_scale)
-    r2 = verify_weights_match(**kwargs)
-    _print_result("result", r2)
+    def parts(name: str) -> list[str]:
+        """The names that this weight of vLLM has in the checkpoint."""
+        fused = next((f for f in FUSED if f in name), None)
+        return [name.replace(fused, part) for part in FUSED[fused]] if fused else [name]
 
-    print("\n[step 3] trainer.sync_weights() — expect AGREE again")
-    trainer.sync_weights()
-    r3 = verify_weights_match(**kwargs)
-    _print_result("result", r3)
+    def wanted(name: str) -> torch.Tensor | None:
+        """What the trainer sent for this weight of vLLM. None: it is not trained."""
+        names = parts(name)
+        return torch.cat([buffers[n] for n in names]) if all(n in buffers for n in names) else None
 
-    # Verdicts. Steps 1-2 are absolute (agree / disagree). Step 3 is relative: with
-    # LoRA, peft forwards `base@x + B@(A@x)` while vLLM runs merged `(base + B@A)@x`
-    # — equal in math, not in bf16, gap growing with the LoRA contribution. Weights
-    # ARE bit-identical post-sync, so pass when max_logprob_diff is back near step 1's.
-    step3_relative_pass = r3["max_logprob_diff"] <= max(3.0 * r1["max_logprob_diff"], 0.5)
+    def digest(t: torch.Tensor) -> str:
+        return hashlib.sha256(t.cpu().contiguous().view(-1).view(torch.uint8).numpy()).hexdigest()
 
-    step_results = [
-        ("step 1 (fresh, agree)",         r1["ok"]),
-        ("step 2 (perturbed, disagree)",  not r2["ok"]),
-        ("step 3 (synced, recovered)",    step3_relative_pass),
-    ]
+    def copy() -> float:
+        """One weight copy. Returns its seconds."""
+        start = time.perf_counter()
+        fill_merged_buffers(model, buffers)
+        worker.load_trainer_weights()
+        return time.perf_counter() - start
 
-    print("\n" + "=" * 60)
-    print(f"  Weight sync test — method={args.method}")
-    print("=" * 60)
-    for label, ok in step_results:
-        print(f"  [{'PASS' if ok else 'FAIL'}] {label}")
+    @torch.no_grad()
+    def move(noise: float) -> None:
+        """Another policy: the untrained one plus noise."""
+        for weight, old in zip(moving, before):
+            weight.copy_(old + noise * torch.randn_like(old))
 
-    all_ok = all(ok for _, ok in step_results)
-    if all_ok:
-        print(f"\n  All steps passed — {args.method} weight sync is verified.")
-        sys.exit(0)
-    else:
-        # Targeted diagnostics for the common failure modes.
-        if not step_results[1][1]:
-            print(f"\n  Step 2 failed (weights still agreed after perturbation). "
-                  f"Increase --perturb-scale (current: {args.perturb_scale}).")
-        if not step_results[2][1]:
-            print(f"\n  Step 3 failed — post-sync max_logprob_diff "
-                  f"({r3['max_logprob_diff']:.4g}) is much larger than step 1's "
-                  f"baseline ({r1['max_logprob_diff']:.4g}). Either the {args.method} "
-                  f"sync backend isn't propagating weights, OR (for LoRA) the "
-                  f"perturbation is too large and bf16 numerics on peft's "
-                  f"LoraLinear vs vLLM's merged forward have diverged.")
-        sys.exit(1)
+    def cached_tokens() -> int:
+        """How many tokens of the same prompt vLLM finds in its prefix cache."""
+        outputs, _ = worker.generate(
+            prompt_token_ids=[list(range(100, 200))], n=1, temperature=0.0, top_p=1.0, max_tokens=1
+        )
+        return outputs[0].num_cached_tokens
+
+    def error_of_a_failing_copy() -> str:
+        """The error that arrives here when vLLM gets a weight that its model does not have.
+
+        vLLM's process prints it as well, with a traceback.
+        """
+        worker.connect_trainer({"no_such_weight": next(iter(buffers.values()))})
+        try:
+            worker.load_trainer_weights()
+        except Exception as e:
+            return str(e)
+        return ""
+
+    checks = {}
+    checkpoint = in_vllm()
+    copy()
+    checks["an untrained policy leaves the checkpoint as it is"] = in_vllm() == checkpoint
+    cached_tokens()
+    checks["the same prompt again is read from the cache"] = cached_tokens() > 0
+    move(0.02)
+    copy()
+    checks["after a copy nothing cached is left"] = cached_tokens() == 0
+    now = in_vllm()
+    expected = {name: wanted(name) for name in checkpoint}
+    changed = [n for n in now if now[n] != checkpoint[n]]
+    trained = {n for n, t in expected.items() if t is not None}
+    checks[f"exactly the trained weights changed ({len(changed)} of {len(now)})"] = (
+        set(changed) == trained
+    )
+    lost = set(buffers) - {part for name in trained for part in parts(name)}
+    checks[f"vLLM has a place for every trained weight {sorted(lost)[:3]}"] = not lost
+    checks["and they are the trainer's, bit by bit"] = all(
+        now[n] == digest(expected[n]) for n in trained
+    )
+    if colocated:
+        worker.sleep()
+        torch.cuda.empty_cache()
+        worker.wake_up()
+        move(0.02)
+        copy()
+        now = in_vllm()
+        checks["the same after vLLM has slept"] = all(now[n] == digest(wanted(n)) for n in trained)
+    seconds = sorted(copy() for _ in range(20))[10]
+    move(0.0)
+    copy()
+    checks["back to the untrained policy: the checkpoint again"] = in_vllm() == checkpoint
+    checks["a copy that fails in vLLM's process raises its error here"] = (
+        "no_such_weight" in error_of_a_failing_copy()
+    )
+    for name, ok in checks.items():
+        print(f"{'ok    ' if ok else 'FAILED'}  {name}")
+    print(f"one copy of {len(buffers)} weights takes {seconds:.4f} s")
+    return 0 if all(checks.values()) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
