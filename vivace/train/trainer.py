@@ -204,11 +204,11 @@ class Trainer:
         _print_system_info()
         torch.backends.cuda.matmul.allow_tf32 = True
 
-        # --- Distributed init (validate needs world_size) ---
-        rank, local_rank, world_size = init_distributed()
+        # --- Distributed init. The settings are checked first: they name the trainers' GPUs ---
+        validate(cfg, int(os.environ["WORLD_SIZE"]) if "RANK" in os.environ else 1)
+        rank, local_rank, world_size = init_distributed(cfg.trainer_gpus)
         self.rank, self.local_rank, self.world_size = rank, local_rank, world_size
 
-        validate(cfg, world_size)
         if world_size > 1:
             # When the recipe names no folder, every process has made up one of its own. All take
             # that of rank 0, which has written run_manifest.json into it.
@@ -346,10 +346,7 @@ class Trainer:
         self._inner_model = self.model
 
         if world_size > 1:
-            # device_ids must be the device the model lives on (self.device from
-            # cfg.trainer_gpus[local_rank]), not bare local_rank — that breaks whenever
-            # trainer_gpus isn't 0..N-1 in order (e.g. [2,3] with no outer CUDA_VISIBLE_DEVICES
-            # mask): NCCL asserts "Tensor on cuda:X but backend constrained to cuda:Y".
+            # device_ids: DDP moves the inputs of every pass to this GPU, so it must be the model's.
             self.model = DDP(self.model, device_ids=[self.device.index],
                              find_unused_parameters=cfg.find_unused_parameters)
 

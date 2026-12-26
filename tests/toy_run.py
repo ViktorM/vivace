@@ -48,6 +48,7 @@ seen = types.SimpleNamespace(
     sync_error=[],  # after every sync: the largest difference between vLLM's weights and the policy
     sync_hash=[],  # and the hash of all of vLLM's weights
     reference_error=[],  # reference log-probs against those of the model the run started from
+    gpu=None,  # with two trainers: the one that this trainer took before it joined the other
 )
 rewards_before_the_choice = []  # of all groups sampled in this step
 
@@ -80,7 +81,7 @@ stand_in(
 stand_in("vllm.lora")
 stand_in("vllm.lora.request", LoRARequest=lambda **request: engine.load_adapter(**request))
 
-torch.cuda.set_device = lambda *a, **k: None
+torch.cuda.set_device = lambda gpu: setattr(seen, "gpu", gpu)
 torch.cuda.current_device = lambda: 0
 
 # Two GPUs: two processes that talk over gloo.

@@ -13,8 +13,11 @@ import statistics
 import types
 
 import pytest
+import torch
+import torch.distributed as dist
 
 from tests.cpu_process import run_on_cpu
+from vivace.utils.distributed import init_distributed
 
 TOY_RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "toy_run.py")
 STEPS, EPOCHS, PASSES, LR, BUDGET, TEMPERATURE, TOP_P = 4, 2, 2, 3e-3, 16, 0.8, 0.9
@@ -62,7 +65,9 @@ SCENARIOS = {
     "disk": dict(weight_sync_method="disk", log_interval=2),
     "all_weights": dict(use_lora=False),
     "two_gpus": dict(trainer_gpus=[0, 1], rollout_gpus=[0, 1]),
-    "two_gpus_disk": dict(weight_sync_method="disk", trainer_gpus=[0, 1], rollout_gpus=[0, 1]),
+    "two_gpus_disk": dict(
+        weight_sync_method="disk", mode="disaggregated", trainer_gpus=[3, 2], rollout_gpus=[1, 0]
+    ),
     # No evaluation on the way, and a profiling window that the run never reaches.
     # eval_n is the number of test problems. 0 means all of them, like -1.
     "eval_interval_0": dict(
@@ -109,12 +114,20 @@ def test_every_gpu_starts_its_own_engine(run):
         )
 
 
-def test_settings_that_were_put_together_in_python_are_checked_too(tmp_path):
-    """They do not pass through load_config, which checks the settings of a recipe."""
-    settings = {**SETTINGS, "rollout_gpus": [1]}
-    refused = "colocated needs the same trainer_gpus and rollout_gpus"
+@pytest.mark.parametrize("rollout_gpus, processes, refused", [
+    ([1], 1, "colocated needs the same trainer_gpus and rollout_gpus"),
+    ([0], 2, "process 1, exit code 1:(.|\n)*needs torchrun --nproc_per_node=1, got 2"),
+])
+def test_settings_that_were_put_together_in_python_are_checked_too(
+    rollout_gpus, processes, refused, tmp_path
+):
+    """They do not pass through load_config, which checks the settings of a recipe.
+
+    The check comes before the trainers wait for each other. Else one stops and the other waits.
+    """
+    settings = {**SETTINGS, "rollout_gpus": rollout_gpus}
     with pytest.raises(AssertionError, match=refused):
-        run_on_cpu([TOY_RUN, json.dumps(settings), str(tmp_path)], tmp_path)
+        run_on_cpu([TOY_RUN, json.dumps(settings), str(tmp_path)], tmp_path, processes, seconds=60)
 
 
 def test_the_saved_adapter_has_a_folder_of_its_own_and_is_deleted_at_the_end(run):
@@ -187,6 +200,26 @@ def test_two_gpus_train_one_model_on_different_problems(run):
     first, second = run.ranks
     assert all(a != b for a, b in zip(first.train_prompts, second.train_prompts))
     assert first.sync_hash == second.sync_hash  # the same weights after every step
+
+
+def test_two_trainers_take_the_gpus_of_the_recipe(run):
+    if len(run.ranks) > 1:
+        assert [r.gpu for r in run.ranks] == run.settings["trainer_gpus"]
+
+
+def test_two_trainers_talk_to_each_other_on_these_gpus(monkeypatch):
+    """The group is given one GPU, and NCCL refuses a tensor that is on another one."""
+    given = []
+
+    def join(backend, device_id):
+        given.append(device_id.index)
+
+    monkeypatch.setattr(torch.cuda, "set_device", given.append)
+    monkeypatch.setattr(dist, "init_process_group", join)
+    for name, value in dict(RANK="3", LOCAL_RANK="1", WORLD_SIZE="4").items():
+        monkeypatch.setenv(name, value)
+    assert init_distributed([3, 2]) == (3, 1, 4)
+    assert given == [2, 2]
 
 
 # ---------------------------------------------------------- the charts

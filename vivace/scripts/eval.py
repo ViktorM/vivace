@@ -146,6 +146,11 @@ def main(argv: list[str] | None = None) -> None:
     os.environ.setdefault("VLLM_USE_FASTOKENS", "1")        # as in training
     # A forked engine would keep the pipes of the checkers open: a dead checker could stop the run.
     os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    if a.tensor_parallel > 1:
+        # With several GPUs vLLM has a process of its own between this one and its workers. It does
+        # not notice when this one is killed. Without it the workers are ours and end with us.
+        # Not with one GPU: this process would be the worker itself, and would end with its shell.
+        os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
     from vllm.lora.request import LoRARequest

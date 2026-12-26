@@ -37,7 +37,7 @@ The order matters for two reasons:
 
 `device_ids` must be the GPU the model is on, not `local_rank`. The two differ when the trainer's GPUs are
 not the first ones of the machine, for example with `trainer_gpus=[2,3]` and no outer `CUDA_VISIBLE_DEVICES`
-mask.
+mask. The same holds for the `device_id` of `init_process_group`: NCCL refuses a tensor on another GPU.
 
 For full fine-tuning (no LoRA), skip step 2.
 
@@ -91,13 +91,14 @@ The shipped values of `gpu_memory_utilization` are:
   desktop took 2.4 GB.
 - 0.42 for 3B colocated with DDP. While vLLM is awake, 5.8 GB of weights sit in both the trainer and vLLM. At
   0.5 the run went out of memory at `wake_up` on the GPU that also held the desktop.
-- 0.8 for every disaggregated yaml.
+- 0.8 for the disaggregated yamls, and 0.7 where every weight is trained: the new weights arrive beside vLLM's
+  share.
 
 Two more rules apply:
 
 - Never set `expandable_segments` in colocated mode. It breaks the CUDA memory pools of sleep mode (PyTorch
   #147851).
-- 1.5B on MATH with 24 GB also needs `gradient_checkpointing: true`.
+- On 24 GB, 1.5B on MATH and 0.5B with every weight trained also need `gradient_checkpointing: true`.
 
 ## Pitfalls when constructing vLLM
 
@@ -166,7 +167,7 @@ Every process needs four environment variables. The table gives each variable an
 | Var | Meaning |
 |---|---|
 | `RANK` | global process ID (0..world_size-1) |
-| `LOCAL_RANK` | GPU index on this node (0..gpus_per_node-1) |
+| `LOCAL_RANK` | number of the process on this node, from 0. Its GPU is `trainer_gpus[LOCAL_RANK]` |
 | `WORLD_SIZE` | total processes across all nodes |
 | `MASTER_ADDR` + `MASTER_PORT` | rendezvous TCP/file store |
 

@@ -20,8 +20,12 @@ import torch.distributed as dist
 from vivace.utils.processes import end_with_the_run
 
 
-def init_distributed() -> tuple[int, int, int]:
+def init_distributed(gpus: list[int] | None = None) -> tuple[int, int, int]:
     """Initialize the default torch.distributed process group.
+
+    `gpus` are the trainers' GPUs (`cfg.trainer_gpus`). This process takes entry number LOCAL_RANK.
+    Without them process 0 takes GPU 0, process 1 takes GPU 1, and so on. The group works on this
+    GPU only: NCCL refuses tensors that are on another one.
 
     Returns (rank, local_rank, world_size). In single-process mode (env vars
     not set) returns (0, 0, 1) without calling init_process_group.
@@ -34,11 +38,9 @@ def init_distributed() -> tuple[int, int, int]:
     rank = int(os.environ["RANK"])
     local_rank = int(os.environ["LOCAL_RANK"])
     world_size = int(os.environ["WORLD_SIZE"])
-    torch.cuda.set_device(local_rank)
-    dist.init_process_group(
-        backend="nccl",
-        device_id=torch.device(f"cuda:{local_rank}"),
-    )
+    gpu = gpus[local_rank] if gpus else local_rank
+    torch.cuda.set_device(gpu)
+    dist.init_process_group(backend="nccl", device_id=torch.device(f"cuda:{gpu}"))
     return rank, local_rank, world_size
 
 

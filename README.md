@@ -197,7 +197,7 @@ The table names a recipe for your situation.
 | 2 GPUs of 24 GB, one trainer | `experiments/gsm8k_1.5b_disaggregated.yaml` |
 | 2 GPUs of 24 GB, five algorithms | `experiments/gsm8k_1.5b.yaml`, or `gsm8k_3b.yaml` |
 | MATH instead of GSM8K | `experiments/math_1.5b.yaml`, or `math_3b.yaml` |
-| every weight instead of LoRA | `experiments/gsm8k_0.5b_all_weights.yaml` (not run yet) |
+| every weight instead of LoRA | `experiments/gsm8k_0.5b_all_weights.yaml` (only short runs so far) |
 | 1, 2, 4 or 8 GPUs of 80 GB | `experiments/math_1.5b_80gb.yaml` |
 
 A recipe names only what differs from the defaults. These stand in `vivace/config.py`, and those of the block
